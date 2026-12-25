@@ -111,7 +111,7 @@ RUN python -c "import claude_agent_sdk, pathlib; p = pathlib.Path(claude_agent_s
 
 # Managed-tool shim so updater-managed tool versions override built-in binaries when enabled.
 COPY --chmod=0755 deploy/managed-tool /opt/liansec-updater/managed-tool
-RUN for tool in semgrep grype syft trivy gitleaks tflint kubesec checkov; do \
+RUN sed -i 's/\r$//' /opt/liansec-updater/managed-tool && for tool in semgrep grype syft trivy gitleaks tflint kubesec checkov; do \
       if command -v "$tool" >/dev/null 2>&1; then \
         ln -sf /opt/liansec-updater/managed-tool "/opt/liansec-managed-bin/$tool"; \
       fi; \
