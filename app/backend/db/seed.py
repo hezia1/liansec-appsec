@@ -958,7 +958,7 @@ DEFAULT_SETTINGS = [
     ),
     ("service_url", "", "Platform external URL for PR check links", "git"),
     # AI - Claude Code (SAST/SCA/Chat)
-    ("claude_auth_type", "oauth", "Auth method: oauth (Claude Max) or api_key (Anthropic-compatible)", "ai"),
+    ("claude_auth_type", "api_key", "Auth method: api_key (Anthropic-compatible) or oauth (legacy)", "ai"),
     ("claude_oauth_token", "", "Claude Max OAuth token (oauth mode only)", "ai"),
     ("claude_api_key", "", "API Key - Anthropic/DeepSeek/any compatible provider (api_key mode)", "ai"),
     ("claude_base_url", "", "API Base URL. Empty=Anthropic. DeepSeek: https://api.deepseek.com/anthropic", "ai"),
