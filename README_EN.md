@@ -64,7 +64,10 @@ Open the web console:
 - **Main Platform**: `http://127.0.0.1:18677` (initial admin credentials are generated in `.env`)
 - **Pentest Workspace**: Click **渗透测试** from the sidebar (`/pentest`), which bridges your session to `http://127.0.0.1:18681`
 
-Optional one-shot vulnerability DB warm-up (automatic background updates remain **disabled** by default):
+### First-Time Setup After Launch
+
+1. **Enter Your AI Model Endpoint & API Key**: AI analysis is enabled by default (`AI_EXTERNAL_ENABLED=true`) with no bundled secrets. Go to **系统设置 → 模型接入** (and the Pentest Workspace Settings separately) to enter your own model base URL, model ID, and API key. No outbound model requests are made until you save your own credentials.
+2. **Manually Download Vulnerability Databases**: To keep container images slim and prevent silent background downloads, vulnerability databases are **not** baked into the images and automatic updates are off by default. Before running SCA/container scans, manually download them once either via **系统设置 → 引擎与漏洞库更新 → 立即更新** in the UI or via CLI:
 
 ```bash
 docker compose --profile init-dbs run --rm init-dbs

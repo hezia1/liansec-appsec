@@ -6,9 +6,9 @@ class AIUnavailableError(RuntimeError):
     pass
 
 def ai_state():
-    mode = get_setting('local_ai_mode', 'disabled')
-    enabled = os.getenv('AI_EXTERNAL_ENABLED', 'false').lower() == 'true'
-    auth = get_setting('claude_auth_type', 'oauth')
+    enabled = os.getenv('AI_EXTERNAL_ENABLED', 'true').lower() == 'true'
+    mode = get_setting('local_ai_mode', 'external' if enabled else 'disabled')
+    auth = get_setting('claude_auth_type', 'api_key')
     endpoint = get_setting('claude_base_url', '') or ''
     model = get_setting('claude_model', '') or ''
     configured = bool(model and (

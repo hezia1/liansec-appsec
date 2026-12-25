@@ -91,18 +91,19 @@ def channel_state(channel):
     endpoint = get_setting(endpoint_key, "") or ""
     model = get_setting(model_key, "") or ""
     has_key = bool(get_setting(key_key, ""))
-    auth_type = get_setting("claude_auth_type", "oauth")
+    auth_type = get_setting("claude_auth_type", "api_key")
     configured = bool(endpoint and model and has_key and auth_type == "api_key")
-    mode = get_setting("local_ai_mode", "disabled")
-    enabled = os.getenv("AI_EXTERNAL_ENABLED", "false").lower() == "true"
+    enabled = os.getenv("AI_EXTERNAL_ENABLED", "true").lower() == "true"
+    mode = get_setting("local_ai_mode", "external" if enabled else "disabled")
     return {"channel": channel, "protocol": provider, "endpoint": endpoint, "model": model,
             "api_key_configured": has_key, "auth_type": auth_type, "configured": configured,
             "mode": mode, "external_enabled": enabled, "ready": mode == "external" and enabled and configured}
 
 
 def connections_state():
-    return {"mode": get_setting("local_ai_mode", "disabled"),
-            "external_enabled": os.getenv("AI_EXTERNAL_ENABLED", "false").lower() == "true",
+    enabled = os.getenv("AI_EXTERNAL_ENABLED", "true").lower() == "true"
+    return {"mode": get_setting("local_ai_mode", "external" if enabled else "disabled"),
+            "external_enabled": enabled,
             "channels": {channel: channel_state(channel) for channel in CHANNELS}}
 
 

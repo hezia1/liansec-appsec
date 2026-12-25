@@ -4,7 +4,7 @@
 
 ### 容器与便携部署
 - 新增 6 个基于官方公开基础镜像的 Linux AMD64 多阶段精简 Dockerfile（`deploy/portable/`），总镜像体积较历史快照降低约 87%，彻底解除私有基础镜像依赖。
-- 新增一体化 `docker-compose.yml` 与 `scripts/init-env.py`，克隆仓库后 3 步即可一键拉起主站、扫描 Worker、独立精简 Agent 沙箱、CyberStrikeAI 核心渗透工作区与更新服务。
+- 新增一体化 `docker-compose.yml` 与 `scripts/init-env.py`，克隆仓库后 3 步即可一键拉起主站、扫描 Worker、独立精简 Agent 沙箱、CyberStrikeAI 核心渗透工作区与更新服务；AI 模型分析默认开启待配置（用户在界面直填地址与密钥即用），漏洞库默认不内置、由用户在界面点击「立即更新」或通过 `--profile init-dbs` 按需手动下载。
 - 支持可选构建参数 `INCLUDE_MULTI_JDK=true`（追加 Temurin JDK 11/17）与 `PENTEST_TOOLS=kali`（完整 Kali 渗透工具集），并提供按需漏洞库预热 Profile（`--profile init-dbs`）。
 - 完整内嵌并 SHA-256 校验 CyberStrikeAI `664de13` 源码，确保离线及新环境直接构建不依赖外部子模块可达性。
 

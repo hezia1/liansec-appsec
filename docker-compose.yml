@@ -20,7 +20,7 @@ x-app-env: &app-env
   JWT_SECRET: ${JWT_SECRET:?Run python scripts/init-env.py first}
   AGENT_SCAN_SECRET_KEY: ${AGENT_SCAN_SECRET_KEY:?Run python scripts/init-env.py first}
   CORS_ORIGINS: ${CORS_ORIGINS:-http://127.0.0.1:18677,http://localhost:18677}
-  AI_EXTERNAL_ENABLED: ${AI_EXTERNAL_ENABLED:-false}
+  AI_EXTERNAL_ENABLED: ${AI_EXTERNAL_ENABLED:-true}
   LIANSEC_VERSION: ${LIANSEC_VERSION:-portable-amd64}
   LIANSEC_GO_DYNAMIC_ENABLED: "false"
   LIANSEC_PENTEST_ENABLED: "true"
@@ -170,7 +170,7 @@ services:
         PENTEST_TOOLS: ${PENTEST_TOOLS:-core}
     environment:
       LIANSEC_PENTEST_AUTH_URL: http://backend:8000/api/pentest/principal
-      AI_EXTERNAL_ENABLED: ${AI_EXTERNAL_ENABLED:-false}
+      AI_EXTERNAL_ENABLED: ${AI_EXTERNAL_ENABLED:-true}
     volumes:
       - pentest-data:/app/data/pentest
     cap_drop:
