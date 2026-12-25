@@ -1,0 +1,190 @@
+<div align="center">
+
+# 砺安 · LianSec
+
+**本地优先、开箱即用的一体化应用安全与渗透测试平台**
+
+*SAST 源码审计 · SCA 软件供应链 · 容器与 IaC 检查 · AI Agent / MCP 扩展审计 · 独立原生渗透测试工作区*
+
+[中文文档](README.md) · [English](README_EN.md) · [架构说明](docs/ARCHITECTURE.md) · [模型接入指南](docs/AI-CONFIGURATION.md) · [安全声明](SECURITY.md)
+
+[![Platform](https://img.shields.io/badge/Platform-Linux%20AMD64-087568?style=flat-square)](#环境要求)
+[![Docker Compose](https://img.shields.io/badge/Docker%20Compose-All--in--One-14283a?style=flat-square)](#快速开始3-步启动)
+[![Frontend](https://img.shields.io/badge/Frontend-React%2019%20%2B%20TypeScript%20%2B%20Vite-0b8274?style=flat-square)](#仓库结构)
+[![Backend](https://img.shields.io/badge/Backend-FastAPI%20%2B%20Celery%20%2B%20PostgreSQL-1d3557?style=flat-square)](#仓库结构)
+
+</div>
+
+---
+
+## 项目简介
+
+**砺安（LianSec）** 是一套面向本地与内网环境的综合应用安全平台，将静态代码审计、开源软件成分分析（SBOM / SCA）、基础设施与容器安全检查、AI Agent / Skill / MCP 扩展审计、安全态势管理与原生渗透测试工作区统一整合到同一套界面与 Docker Compose 编排中。
+
+项目基于纯公开官方 Linux AMD64 基础镜像多阶段构建，无需任何私有镜像仓库或外部离线包，克隆仓库后三条命令即可在本地完整拉起全部核心服务。
+
+## 核心能力
+
+| 模块 | 能力说明 | 底层引擎 / 工具 |
+| --- | --- | --- |
+| **源码审计（SAST）** | 识别源代码安全缺陷并定位文件、行号与上下文证据；支持可选 AI 模型独立复核与误报降噪 | Semgrep · Gitleaks · 可选 Anthropic 兼容模型 |
+| **软件供应链（SCA / SBOM）** | 生成 CycloneDX / SPDX 依赖清单，匹配已知漏洞、许可证合规与依赖路径追踪 | Syft · Grype · Trivy · Maven / Gradle / npm / Go / Cargo |
+| **容器与基础设施（IaC）** | 审计 Dockerfile、Kubernetes YAML、Terraform 等配置风险 | Checkov · TFLint · Kubesec · Trivy |
+| **Agent 与扩展审计** | 对 Skill、MCP Server、插件与 AI Agent 做静态规则检查、可选模型复核及隔离沙箱动态行为记录 | 独立精简 Sandbox 容器（非 root、`cap_drop: ALL`） |
+| **渗透测试工作区** | 集成独立运行的 CyberStrikeAI 原生工作区，提供交互式渗透对话、工具链调用、任务队列与多格式报告导出 | CyberStrikeAI（锁定基线 `664de13`）· Nuclei · httpx · Subfinder · Nmap · SQLMap · Feroxbuster |
+| **安全态势与报告中心** | 去重漏洞台账、SLA 处置时限追踪、项目组拓扑关联、SRC 报告导入与周期验证、Markdown / Word / Excel / 公开分享报告 | PostgreSQL 16 · Redis 7 · RBAC 模块权限组 · OIDC 单点登录 |
+
+## 界面预览
+
+### 安全总览（浅色 / 深色主题自适应）
+
+| 浅色模式 | 深色模式 |
+| :---: | :---: |
+| ![安全总览浅色模式](docs/images/dashboard-light.png) | ![安全总览深色模式](docs/images/dashboard-dark.png) |
+
+### 统一双工作区视觉（模型通道隔离配置 & 原生渗透测试工作区）
+
+| 主站系统设置 · 模型接入 | 渗透测试原生工作区 |
+| :---: | :---: |
+| ![模型接入配置](docs/images/model-settings.png) | ![渗透测试工作区](docs/images/pentest-workspace.png) |
+
+## 快速开始（3 步启动）
+
+### 环境要求
+
+- **操作系统**：Linux / macOS / Windows（Docker Desktop + WSL2），容器运行架构为 **Linux AMD64 (`linux/amd64`)**
+- **依赖软件**：Docker Engine 24+（含 Docker Compose v2）、Python 3.9+（仅用于初始化随机密钥 `.env`）
+- **推荐资源**：4 核 CPU、8 GB 内存、25 GB 可用磁盘空间（首次构建含 6 个精简服务镜像）
+
+### 启动步骤
+
+```bash
+# 1. 克隆仓库
+git clone https://github.com/hezia1/liansec-appsec.git
+cd liansec-appsec
+
+# 2. 自动生成随机密钥与本地配置 (.env)
+python scripts/init-env.py
+
+# 3. 构建并启动全部核心服务
+docker compose up -d
+```
+
+启动完成后，在浏览器打开：
+
+| 入口 | 默认地址 | 说明 |
+| --- | --- | --- |
+| **砺安主站** | `http://127.0.0.1:18677` | 使用 `scripts/init-env.py` 生成的管理员账号密码登录（保存在本地 `.env`） |
+| **渗透测试工作区** | `http://127.0.0.1:18677/pentest` | 从主站侧栏点击「渗透测试」自动桥接会话并进入独立端口 `18681` |
+
+> [!TIP]
+> **首次初始化离线漏洞库（按需执行）**：
+> 平台默认关闭所有后台自动下载与漏洞库更新（间隔默认 7 天，需在「系统设置 → 引擎与漏洞库更新」手动开启）。如需在首次部署后预热 Grype / Trivy 漏洞库，可按需运行一次：
+> ```bash
+> docker compose --profile init-dbs run --rm init-dbs
+> ```
+
+### 常用运维命令
+
+```bash
+# 查看各服务健康状态
+docker compose ps
+
+# 查看后端或扫描 Worker 日志
+docker compose logs -f backend worker
+
+# 停止全部服务（保留数据卷）
+docker compose down
+
+# 如需在同一主机并行启动隔离测试环境（自定义端口与项目名）
+python scripts/init-env.py --project-name liansec-stage --port 18690 --pentest-port 18691
+docker compose -p liansec-stage up -d
+```
+
+## 系统架构
+
+```mermaid
+flowchart LR
+    Browser["浏览器<br/>127.0.0.1:18677 / :18681"] --> Nginx["frontend (Nginx)<br/>SPA 静态资源 + 反向代理"]
+    Nginx -->|/api/*| Backend["backend (FastAPI)<br/>API · RBAC · OIDC · 迁移"]
+    Nginx -->|:8081 /pentest-workspace| Pentest["pentest (Go + Pi)<br/>CyberStrikeAI 独立工作区"]
+    Backend --> PG[(PostgreSQL 16)]
+    Backend --> Redis[(Redis 7)]
+    Redis --> Worker["worker (Celery)<br/>SAST · SCA · IaC · 报告"]
+    Redis --> SandboxWorker["sandbox-worker (Celery)<br/>Agent 扩展审计"]
+    SandboxWorker -.->|按需拉起隔离容器| Sandbox["sandbox-base<br/>非 root / cap_drop ALL"]
+    Updater["updater<br/>工具与漏洞库按需更新（默认关闭）"] --> SharedVol[(app-data / tool-updates)]
+    Worker --> SharedVol
+    Backend --> SharedVol
+    Pentest --> PentestVol[(pentest-data)]
+```
+
+详细端口、卷挂载与网络隔离设计请参阅 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
+
+## 可选构建配置与环境变量
+
+在 `.env` 中可按需调整构建与运行参数（完整模板见 [.env.example](.env.example)）：
+
+| 变量名 | 默认值 | 说明 |
+| --- | --- | --- |
+| `LIANSEC_BIND_HOST` | `127.0.0.1` | 宿主机监听地址（默认仅绑定本机回环，避免无意暴露到公网） |
+| `LIANSEC_PORT` | `18677` | 砺安主站访问端口 |
+| `LIANSEC_PENTEST_PORT` | `18681` | 渗透测试独立工作区端口 |
+| `AI_EXTERNAL_ENABLED` | `false` | 外部 AI 模型调用总开关；默认关闭，开启后在界面单独配置通道 |
+| `INCLUDE_MULTI_JDK` | `false` | Worker 构建参数：设为 `true` 后追加 Temurin JDK 11 / 17，用于兼容老版本 Gradle 6/7 的 Java 依赖动态解析（默认仅内置 JDK 21） |
+| `PENTEST_TOOLS` | `core` | 渗透镜像工具集：`core` 为精简核心工具集（默认）；设为 `kali` 可构建完整 Kali 扩展工具集 |
+| `WORKER_CONCURRENCY` | `2` | 常规扫描 Worker 并发数 |
+| `SANDBOX_WORKER_CONCURRENCY` | `2` | Agent 沙箱 Worker 并发数 |
+
+修改构建参数（`INCLUDE_MULTI_JDK` 或 `PENTEST_TOOLS`）后，执行 `docker compose build worker` 或 `docker compose build pentest && docker compose up -d` 生效。
+
+## 模型接入与安全边界
+
+- **主站审计模型与渗透测试模型严格隔离**：主站「系统设置 → 模型接入」仅控制平台 SAST / SCA / 智能体审计，不共享密钥、不影响渗透工作区；渗透工作区在独立界面维护自身模型设置。
+- **默认零外部调用**：部署后 `AI_EXTERNAL_ENABLED=false` 且工具/漏洞库自动更新默认关闭，未显式配置并开启前不会向外部模型网关发送项目源码或触发后台下载。
+- **凭据与认证安全**：密码采用 bcrypt 哈希存储，登录接口带频率限制，Webhook 验签默认 fail-closed，内置 SSRF 私有网段防护与沙箱非 root 隔离。
+
+更多模型配置细节见 [docs/AI-CONFIGURATION.md](docs/AI-CONFIGURATION.md)。
+
+## 仓库结构
+
+```text
+.
+├── app/
+│   ├── backend/                # FastAPI 后端、Celery 任务、扫描引擎适配器、沙箱与报告服务
+│   ├── frontend/               # React 19 + TypeScript + Vite 前端工作台（浅色/深色统一主题）
+│   ├── migrations/             # Alembic 数据库迁移脚本
+│   ├── bundled-skills/         # 内置安全审计技能库
+│   └── semgrep-rules/          # 内置 Semgrep 静态检测规则
+├── deploy/
+│   └── portable/               # 6 个 Linux AMD64 精简多阶段 Dockerfile、Nginx 模板与启动脚本
+├── engines/pentest/
+│   ├── integration/            # 砺安对渗透工作区的登录桥接、品牌与会话边界适配
+│   └── upstream/               # 固定基线 664de13 的 CyberStrikeAI 源码（Apache-2.0，SHA-256 校验）
+├── scripts/                    # 环境初始化 (init-env.py) 与渗透引擎构建装配脚本
+├── tests/                      # 安全加固、便携配置与结果完整性自动化测试
+├── docs/                       # 架构文档、模型接入说明与界面截图
+├── docker-compose.yml          # 一体化便携编排
+└── .env.example                # 环境变量配置模板
+```
+
+## 自动化测试
+
+```bash
+# 前端类型检查与生产构建
+cd app/frontend && npm ci && npm run build
+
+# 在后端容器中运行安全加固与结果完整性测试
+docker compose exec backend pytest tests/portable_and_hardening.py tests/result_integrity.py
+```
+
+## 第三方组件与上游致谢
+
+- **CyberStrikeAI**：渗透测试原生工作区基于 CyberStrikeAI（锁定提交 `664de13eb8864de7c87fbb9cee5c98d1c6abcb54`），其源码保留在 `engines/pentest/upstream/` 并遵循上游 **Apache License 2.0** 协议，构建阶段自动执行 SHA-256 完整性校验。感谢 CyberStrikeAI 团队及开源社区贡献者。
+- **开源安全工具生态**：本平台容器编排集成了 Semgrep、Gitleaks、Syft、Grype、Trivy、Checkov、TFLint、Kubesec、Nuclei、httpx、Subfinder、Feroxbuster、Nmap、SQLMap 等优秀开源安全项目。
+
+完整许可与归属声明请查阅 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+
+## 免责声明与合规使用
+
+本平台仅限用于**已获得明确书面授权**的源代码审计、内部系统自查与安全测试场景。严禁将本工具用于任何未经授权的扫描、渗透测试或破坏活动；使用者须自行遵守所在国家/地区的法律法规并承担全部责任。详见 [SECURITY.md](SECURITY.md)。

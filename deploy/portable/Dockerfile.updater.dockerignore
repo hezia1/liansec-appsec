@@ -1,0 +1,3 @@
+**
+!app/backend/services/tool_updates.py
+!deploy/updater-entrypoint.sh

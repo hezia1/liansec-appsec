@@ -1,0 +1,246 @@
+# LianSec (砺安) — Portable All-in-One Docker Compose (Linux AMD64)
+# Quick start after cloning with submodules:
+#   python scripts/init-env.py
+#   docker compose up -d
+# Optional one-shot vulnerability DB initialization:
+#   docker compose --profile init-dbs run --rm init-dbs
+#
+# NOTE: For the maintainer's existing retained local host deployment, keep using
+# `python scripts/local-services.py` and do NOT recreate retained containers from this file.
+
+name: ${COMPOSE_PROJECT_NAME:-liansec}
+
+x-app-env: &app-env
+  DATABASE_URL: postgresql://liansec:${POSTGRES_PASSWORD:?Run python scripts/init-env.py first}@postgres:5432/liansec
+  CELERY_BROKER_URL: redis://redis:6379/0
+  CELERY_RESULT_BACKEND: redis://redis:6379/1
+  REDIS_URL: redis://redis:6379/0
+  SUPER_ADMIN_USERNAME: ${SUPER_ADMIN_USERNAME:-admin}
+  SUPER_ADMIN_PASS: ${SUPER_ADMIN_PASS:?Run python scripts/init-env.py first}
+  JWT_SECRET: ${JWT_SECRET:?Run python scripts/init-env.py first}
+  AGENT_SCAN_SECRET_KEY: ${AGENT_SCAN_SECRET_KEY:?Run python scripts/init-env.py first}
+  CORS_ORIGINS: ${CORS_ORIGINS:-http://127.0.0.1:18677,http://localhost:18677}
+  AI_EXTERNAL_ENABLED: ${AI_EXTERNAL_ENABLED:-false}
+  LIANSEC_VERSION: ${LIANSEC_VERSION:-portable-amd64}
+  LIANSEC_GO_DYNAMIC_ENABLED: "false"
+  LIANSEC_PENTEST_ENABLED: "true"
+  LIANSEC_PENTEST_URL: http://pentest:8080
+  LIANSEC_PENTEST_PORT: ${LIANSEC_PENTEST_PORT:-18681}
+  SKILLS_DIR: /app/data/skills
+  BUNDLED_SKILLS_DIR: /app/bundled-skills
+  SEMGREP_RULES_DIR: /app/semgrep-rules
+  SANDBOX_NETWORK: ${COMPOSE_PROJECT_NAME:-liansec}_default
+  SANDBOX_BASE_IMAGE: ${SANDBOX_BASE_IMAGE:-liansec-sandbox-base:portable-amd64}
+  GRYPE_DB_CACHE_DIR: /app/data/grype-db
+  GRYPE_DB_AUTO_UPDATE: "false"
+  GRYPE_DB_VALIDATE_AGE: "false"
+  GRYPE_CHECK_FOR_APP_UPDATE: "false"
+  TRIVY_CACHE_DIR: /app/data/trivy
+  TRIVY_SKIP_DB_UPDATE: "true"
+  LIANSEC_MANAGED_UPDATES: "true"
+  LIANSEC_UPDATES_DIR: /app/tool-updates
+  PYTHONDONTWRITEBYTECODE: "1"
+  SCHEMA_INITIALIZED_BY_API: "true"
+  DISABLE_GLOBAL_ORPHAN_REAPER: "true"
+
+services:
+  postgres:
+    image: ${POSTGRES_IMAGE:-postgres:16-alpine}
+    platform: linux/amd64
+    environment:
+      POSTGRES_USER: liansec
+      POSTGRES_DB: liansec
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run python scripts/init-env.py first}
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U liansec -d liansec"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
+  redis:
+    image: ${REDIS_IMAGE:-redis:7-alpine}
+    platform: linux/amd64
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  backend:
+    image: ${BACKEND_IMAGE:-liansec-backend:portable-amd64}
+    platform: linux/amd64
+    build:
+      context: .
+      dockerfile: deploy/portable/Dockerfile.backend
+    environment: *app-env
+    volumes:
+      - app-data:/app/data
+      - tool-updates:/app/tool-updates
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; assert urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3).status == 200"]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+      start_period: 60s
+    restart: unless-stopped
+
+  # Ensures the slim dedicated Agent sandbox base image is built and available in Docker.
+  sandbox-base:
+    image: ${SANDBOX_BASE_IMAGE:-liansec-sandbox-base:portable-amd64}
+    platform: linux/amd64
+    build:
+      context: .
+      dockerfile: deploy/portable/Dockerfile.sandbox-base
+    command: ["true"]
+    restart: "no"
+
+  worker:
+    image: ${WORKER_IMAGE:-liansec-worker:portable-amd64}
+    platform: linux/amd64
+    build:
+      context: .
+      dockerfile: deploy/portable/Dockerfile.worker
+      args:
+        INCLUDE_MULTI_JDK: ${INCLUDE_MULTI_JDK:-false}
+    environment:
+      <<: *app-env
+      WORKER_ROLE: scan
+      WORKER_QUEUES: celery,default,scan,skill_creation,orchestrator
+      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-2}
+    volumes:
+      - app-data:/app/data
+      - tool-updates:/app/tool-updates
+      - /var/run/docker.sock:/var/run/docker.sock
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A backend.core.celery_app inspect ping --destination=celery@$$HOSTNAME --timeout=5"]
+      interval: 30s
+      timeout: 20s
+      retries: 6
+      start_period: 90s
+    restart: unless-stopped
+
+  sandbox-worker:
+    image: ${WORKER_IMAGE:-liansec-worker:portable-amd64}
+    platform: linux/amd64
+    environment:
+      <<: *app-env
+      WORKER_ROLE: sandbox
+      WORKER_QUEUES: sandbox
+      SANDBOX_WORKER_CONCURRENCY: ${SANDBOX_WORKER_CONCURRENCY:-2}
+    volumes:
+      - app-data:/app/data
+      - tool-updates:/app/tool-updates
+      - /var/run/docker.sock:/var/run/docker.sock
+    depends_on:
+      backend:
+        condition: service_healthy
+      sandbox-base:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A backend.core.celery_app inspect ping --destination=celery@$$HOSTNAME --timeout=5"]
+      interval: 30s
+      timeout: 20s
+      retries: 6
+      start_period: 90s
+    restart: unless-stopped
+
+  pentest:
+    init: true
+    image: ${PENTEST_IMAGE:-liansec-pentest:portable-amd64}
+    platform: linux/amd64
+    build:
+      context: .
+      dockerfile: deploy/portable/Dockerfile.pentest
+      args:
+        PENTEST_TOOLS: ${PENTEST_TOOLS:-core}
+    environment:
+      LIANSEC_PENTEST_AUTH_URL: http://backend:8000/api/pentest/principal
+      AI_EXTERNAL_ENABLED: ${AI_EXTERNAL_ENABLED:-false}
+    volumes:
+      - pentest-data:/app/data/pentest
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    mem_limit: 2g
+    cpus: 2
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; assert urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=3).status == 200"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    restart: unless-stopped
+
+  updater:
+    image: ${UPDATER_IMAGE:-liansec-updater:portable-amd64}
+    platform: linux/amd64
+    build:
+      context: .
+      dockerfile: deploy/portable/Dockerfile.updater
+    environment:
+      LIANSEC_UPDATES_DIR: /app/tool-updates
+      GRYPE_DB_CACHE_DIR: /app/data/grype-db
+      TRIVY_CACHE_DIR: /app/data/trivy
+    volumes:
+      - app-data:/app/data
+      - tool-updates:/app/tool-updates
+    restart: unless-stopped
+
+  frontend:
+    image: ${FRONTEND_IMAGE:-liansec-frontend:portable-amd64}
+    platform: linux/amd64
+    build:
+      context: .
+      dockerfile: deploy/portable/Dockerfile.frontend
+    environment:
+      LIANSEC_PORT: ${LIANSEC_PORT:-18677}
+    ports:
+      - "${LIANSEC_BIND_HOST:-127.0.0.1}:${LIANSEC_PORT:-18677}:80"
+      - "${LIANSEC_BIND_HOST:-127.0.0.1}:${LIANSEC_PENTEST_PORT:-18681}:8081"
+    depends_on:
+      backend:
+        condition: service_healthy
+      pentest:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # On-demand vulnerability DB initializer (run explicitly when offline/fresh):
+  #   docker compose --profile init-dbs run --rm init-dbs
+  init-dbs:
+    profiles: ["init-dbs"]
+    image: ${WORKER_IMAGE:-liansec-worker:portable-amd64}
+    platform: linux/amd64
+    entrypoint: ["bash", "/app/init-dbs.sh"]
+    environment:
+      GRYPE_DB_CACHE_DIR: /app/data/grype-db
+      TRIVY_CACHE_DIR: /app/data/trivy
+    volumes:
+      - app-data:/app/data
+    restart: "no"
+
+volumes:
+  pg-data:
+  redis-data:
+  app-data:
+  tool-updates:
+  pentest-data:

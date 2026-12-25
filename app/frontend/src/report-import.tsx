@@ -1,0 +1,16 @@
+import { useState } from 'react';
+import type { FormEvent, ReactNode } from 'react';
+import { api, explain } from './api';
+import { State, useRemote } from './ui';
+import { Collection, Detail, idOf, items, row, text } from './workbench';
+import type { Row } from './workbench';
+
+export function ImportReportForm({after}:{after:()=>void}){
+    const options=useRemote<Row>('/api/reports/options');const [busy,setBusy]=useState(false),[error,setError]=useState('');const [result,setResult]=useState<Row>();
+    async function submit(event:FormEvent<HTMLFormElement>){event.preventDefault();setBusy(true);setError('');setResult(undefined);const form=event.currentTarget;try{const data=new FormData(form);for(const [key,value] of Array.from(data.entries()))if(value===''||(value instanceof File&&!value.size))data.delete(key);const value=await api<Row>('/api/reports/import',{method:'POST',body:data});setResult(value);form.reset();after();}catch(e){setError(explain(e));}finally{setBusy(false);}}
+    return <section className="panel"><h2>导入外部扫描结果</h2><State loading={options.loading} error={options.error}><form onSubmit={submit} className="request-form"><fieldset disabled={busy}><label>报告文件<input type="file" name="file" accept=".json,.pdf,application/json,application/pdf" required/></label><p className="muted">支持 JSON 扫描报告与服务端支持的 PDF 安全导出。导入成功后会保存实际解析出的发现；模型分析另行显示状态。</p><label>关联项目<select name="project_id"><option value="">独立报告</option>{items(options.data?.projects).map(p=><option key={idOf(p)} value={idOf(p)}>{text(p.name)}</option>)}</select></label><label>来源标识<input name="source" placeholder="留空自动识别"/></label><label>工单编号<input name="ticket_no"/></label><label>部署说明<textarea name="deploy_desc" rows={4}/></label><label className="checkbox"><input type="checkbox" name="auto_analyze" value="true"/>导入后自动提交模型分析</label>{error&&<p className="notice error" role="alert">{error}</p>}<button disabled={busy||row(options.data?.capabilities).import!==true}>{busy?'正在导入…':'导入报告'}</button></fieldset>{result&&<div className="operation-result" role="status"><Detail value={result}/></div>}</form></State></section>;
+}
+export function ImportedReportList({revision,detail}:{revision:number;detail:(value:Row,update:()=>void)=>ReactNode}){
+    const [filters,setFilters]=useState<Record<string,string>>({});const options=useRemote<Row>('/api/reports/options');const query=new URLSearchParams();for(const [key,value] of Object.entries(filters))if(value)query.set(key,value);
+    return <><div className="filter-bar"><label>关联项目<select value={filters.project_id||''} onChange={e=>setFilters({...filters,project_id:e.target.value})}><option value="">全部项目</option>{items(options.data?.projects).map(p=><option key={idOf(p)} value={idOf(p)}>{text(p.name)}</option>)}</select></label>{[['source','报告来源'],['ticket_no','工单编号'],['ai_verdict','模型结论']].map(([key,title])=><label key={key}>{title}<input value={filters[key]||''} onChange={e=>setFilters({...filters,[key]:e.target.value})}/></label>)}<button className="secondary" onClick={()=>setFilters({})}>清空筛选</button></div><Collection key={query.toString()} title="导入报告" refreshKey={revision} path={'/api/reports?'+query} columns={['filename','source','ticket_no','findings_count','analyze_status','ai_verdict','created_at']} detail={detail}/></>;
+}

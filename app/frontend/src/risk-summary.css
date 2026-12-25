@@ -1,0 +1,116 @@
+.risk-summary .panel-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+
+.risk-summary .panel-title > span {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ls-muted, var(--muted));
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--ls-surface-subtle, var(--subtle));
+  border: 1px solid var(--ls-border, var(--border));
+  font-variant-numeric: tabular-nums;
+}
+
+.risk-summary > dl {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 12px;
+  margin: 0;
+  padding: 18px 20px;
+}
+
+.risk-summary > dl > div {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--ls-border, var(--border));
+  border-radius: 10px;
+  background: var(--ls-surface-subtle, var(--subtle));
+}
+
+.risk-summary > dl dt {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--ls-muted, var(--muted));
+}
+
+.risk-summary > dl dd {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 700;
+  line-height: 1.25;
+  color: var(--ls-ink, var(--ink));
+  font-variant-numeric: tabular-nums;
+}
+
+.risk-summary > p.muted {
+  margin: 0 !important;
+  padding: 12px 20px 16px;
+  border-top: 1px solid var(--ls-border, var(--border));
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--ls-muted, var(--muted));
+}
+
+.risk-evidence {
+  padding: 12px 16px;
+  border-inline-start: 3px solid var(--ls-accent, #087568);
+  background: var(--ls-accent-soft, rgba(8, 117, 104, 0.08));
+  border-radius: 0 8px 8px 0;
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+.risk-evidence div {
+  display: grid;
+  grid-template-columns: 5.5em minmax(0, 1fr);
+  gap: 8px;
+}
+
+.risk-evidence div + div {
+  margin-top: 8px;
+}
+
+.risk-evidence dt {
+  font-weight: 600;
+  color: var(--ls-ink, var(--ink));
+}
+
+.risk-evidence dd {
+  white-space: pre-wrap;
+  margin: 0;
+  color: var(--ls-ink-secondary, var(--muted));
+}
+
+@media (max-width: 1024px) {
+  .risk-summary > dl {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 600px) {
+  .risk-summary > dl {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    padding: 14px 16px;
+    gap: 10px;
+  }
+  .risk-summary > p.muted {
+    padding: 12px 16px 14px;
+  }
+  .risk-evidence div {
+    display: block;
+  }
+}

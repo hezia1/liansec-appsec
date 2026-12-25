@@ -1,0 +1,132 @@
+# syntax=docker/dockerfile:1.7
+# Portable LianSec Scan Worker (Linux AMD64)
+# - Removes dead Playwright/CJK font baggage and baked-in Grype/Trivy DB seeds.
+# - All external scanners are pinned with official images or SHA-256 verified downloads.
+# - Set --build-arg INCLUDE_MULTI_JDK=true if legacy Gradle 6/7 dynamic resolution is needed.
+FROM --platform=linux/amd64 anchore/syft:v1.26.1 AS syft
+FROM --platform=linux/amd64 anchore/grype:v0.92.2 AS grype
+FROM --platform=linux/amd64 aquasec/trivy:0.62.1 AS trivy
+
+FROM --platform=linux/amd64 python:3.12-slim AS runtime
+ARG INCLUDE_MULTI_JDK=false
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    AI_EXTERNAL_ENABLED=false \
+    SEMGREP_SEND_METRICS=off \
+    SEMGREP_ENABLE_VERSION_CHECK=0 \
+    GRYPE_DB_CACHE_DIR=/app/data/grype-db \
+    GRYPE_DB_AUTO_UPDATE=false \
+    GRYPE_CHECK_FOR_APP_UPDATE=false \
+    TRIVY_CACHE_DIR=/app/data/trivy \
+    TRIVY_SKIP_DB_UPDATE=true \
+    LIANSEC_MANAGED_UPDATES=true \
+    LIANSEC_UPDATES_DIR=/app/tool-updates
+
+RUN --mount=type=cache,id=apt-worker,target=/var/cache/apt,sharing=locked \
+    apt-get update && apt-get install -y --no-install-recommends \
+      bash ca-certificates curl git openssh-client util-linux unzip file binutils wget \
+      libglib2.0-0 libgl1 libgomp1 nodejs npm \
+      docker.io openjdk-21-jdk-headless maven golang-go rustc cargo \
+    && rm -rf /var/lib/apt/lists/* \
+    && ln -sf /usr/lib/jvm/java-21-openjdk-amd64 /opt/java-default
+
+ENV JAVA_HOME=/opt/java-default \
+    LIANSEC_JAVA11_HOME=/opt/jdks/temurin-11 \
+    LIANSEC_JAVA17_HOME=/opt/jdks/temurin-17 \
+    LIANSEC_GRADLE_IMAGE_ROOTS=/opt/gradle
+
+# Optional multi-JDK (11 & 17) for legacy Gradle 6/7 dynamic Java SCA dependency trees.
+ARG TEMURIN11_URL=https://github.com/adoptium/temurin11-binaries/releases/download/jdk-11.0.32.1%2B1/OpenJDK11U-jdk_x64_linux_hotspot_11.0.32.1_1.tar.gz
+ARG TEMURIN11_SHA256=5c3f68887c325d36d852ba534303e1f5f1f5cae7d6cc1e951d73e0d8e98a058d
+ARG TEMURIN17_URL=https://github.com/adoptium/temurin17-binaries/releases/download/jdk-17.0.20.1%2B1/OpenJDK17U-jdk_x64_linux_hotspot_17.0.20.1_1.tar.gz
+ARG TEMURIN17_SHA256=3808d1d15e3ec6bd5b84057fb5d84c33d8a1536a258146bcea2e603fc726e08e
+RUN if [ "$INCLUDE_MULTI_JDK" = "true" ]; then \
+      mkdir -p /opt/jdks/temurin-11 /opt/jdks/temurin-17 /tmp/jdks \
+      && curl -fsSL "$TEMURIN11_URL" -o /tmp/jdks/java-11.tar.gz \
+      && echo "${TEMURIN11_SHA256}  /tmp/jdks/java-11.tar.gz" | sha256sum -c - \
+      && tar -xzf /tmp/jdks/java-11.tar.gz --strip-components=1 -C /opt/jdks/temurin-11 \
+      && curl -fsSL "$TEMURIN17_URL" -o /tmp/jdks/java-17.tar.gz \
+      && echo "${TEMURIN17_SHA256}  /tmp/jdks/java-17.tar.gz" | sha256sum -c - \
+      && tar -xzf /tmp/jdks/java-17.tar.gz --strip-components=1 -C /opt/jdks/temurin-17 \
+      && rm -rf /tmp/jdks; \
+    fi
+
+# Core SCA & container scanners from official pinned images.
+COPY --from=syft /syft /usr/local/bin/syft
+COPY --from=grype /grype /usr/local/bin/grype
+COPY --from=trivy /usr/local/bin/trivy /usr/local/bin/trivy
+
+# Pinned static security binaries (SHA-256 verified, AMD64).
+ARG GITLEAKS_URL=https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+ARG GITLEAKS_SHA256=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+ARG TFLINT_URL=https://github.com/terraform-linters/tflint/releases/download/v0.64.0/tflint_linux_amd64.zip
+ARG TFLINT_SHA256=cca9d13e2e1d7a2c627af60ff899a3c9b74212899416aeb96ec764d2ef954537
+ARG KUBESEC_URL=https://github.com/controlplaneio/kubesec/releases/download/v2.15.0/kubesec_linux_amd64.tar.gz
+ARG KUBESEC_SHA256=69a03d83c53112499971755de4741d149d9ed0ab5cdea4682efb5cf95c6ef8e7
+RUN mkdir -p /tmp/scanners \
+    && curl -fsSL "$GITLEAKS_URL" -o /tmp/scanners/gitleaks.tar.gz \
+    && echo "${GITLEAKS_SHA256}  /tmp/scanners/gitleaks.tar.gz" | sha256sum -c - \
+    && tar -xzf /tmp/scanners/gitleaks.tar.gz -C /usr/local/bin gitleaks \
+    && curl -fsSL "$TFLINT_URL" -o /tmp/scanners/tflint.zip \
+    && echo "${TFLINT_SHA256}  /tmp/scanners/tflint.zip" | sha256sum -c - \
+    && unzip -q /tmp/scanners/tflint.zip tflint -d /usr/local/bin/ \
+    && curl -fsSL "$KUBESEC_URL" -o /tmp/scanners/kubesec.tar.gz \
+    && echo "${KUBESEC_SHA256}  /tmp/scanners/kubesec.tar.gz" | sha256sum -c - \
+    && tar -xzf /tmp/scanners/kubesec.tar.gz -C /usr/local/bin kubesec \
+    && chmod 0755 /usr/local/bin/gitleaks /usr/local/bin/tflint /usr/local/bin/kubesec \
+    && rm -rf /tmp/scanners
+
+# Isolated venvs for Semgrep and Checkov to avoid dependency conflicts.
+COPY provenance/checkov-original.lock.txt /tmp/checkov.lock
+RUN --mount=type=cache,target=/root/.cache/pip \
+    python -m venv /opt/checkov \
+    && /opt/checkov/bin/pip install --timeout 120 --retries 5 -r /tmp/checkov.lock \
+    && /opt/checkov/bin/pip check \
+    && ln -sf /opt/checkov/bin/checkov /usr/local/bin/checkov \
+    && rm -f /tmp/checkov.lock
+
+RUN --mount=type=cache,target=/root/.cache/pip \
+    python -m venv /opt/semgrep-venv \
+    && /opt/semgrep-venv/bin/pip install --timeout 120 --retries 5 semgrep==1.167.0 \
+    && /opt/semgrep-venv/bin/pip check \
+    && ln -sf /opt/semgrep-venv/bin/semgrep /usr/local/bin/semgrep
+
+# Main worker Python dependencies.
+COPY provenance/worker-python-native.lock.txt /tmp/worker.lock
+RUN --mount=type=cache,target=/root/.cache/pip \
+    pip install --timeout 120 --retries 5 -r /tmp/worker.lock \
+    && pip check \
+    && rm -f /tmp/worker.lock
+
+RUN groupadd -g 1000 scanner \
+    && useradd -u 1000 -g scanner -m -s /bin/bash scanner \
+    && useradd -u 1100 -m -s /bin/bash sandbox \
+    && mkdir -p /app/data /app/certs /app/tool-updates /opt/liansec-updater /opt/liansec-managed-bin \
+    && chown -R scanner:scanner /app
+
+RUN python -c "import claude_agent_sdk, pathlib; p = pathlib.Path(claude_agent_sdk.__file__).parent / '_bundled' / 'claude'; assert p.is_file(), p; pathlib.Path('/usr/local/bin/claude').symlink_to(p)" \
+    && claude --version
+
+# Managed-tool shim so updater-managed tool versions override built-in binaries when enabled.
+COPY --chmod=0755 deploy/managed-tool /opt/liansec-updater/managed-tool
+RUN for tool in semgrep grype syft trivy gitleaks tflint kubesec checkov; do \
+      if command -v "$tool" >/dev/null 2>&1; then \
+        ln -sf /opt/liansec-updater/managed-tool "/opt/liansec-managed-bin/$tool"; \
+      fi; \
+    done
+ENV PATH="/opt/liansec-managed-bin:${PATH}"
+
+WORKDIR /app
+COPY app/alembic.ini /app/alembic.ini
+COPY --chmod=0755 deploy/portable/worker-entrypoint.sh /app/worker-entrypoint.sh
+COPY --chmod=0755 deploy/bootstrap-worker.sh /app/local-bootstrap-worker.sh
+COPY --chmod=0755 deploy/portable/init-dbs.sh /app/init-dbs.sh
+COPY --chown=scanner:scanner app/bundled-skills/ /app/bundled-skills/
+COPY --chown=scanner:scanner app/semgrep-rules/ /app/semgrep-rules/
+COPY --chown=scanner:scanner app/migrations/ /app/migrations/
+COPY --chown=scanner:scanner app/backend/ /app/backend/
+RUN cp /app/backend/services/tool_updates.py /opt/liansec-updater/tool_updates.py
+
+CMD ["bash", "/app/local-bootstrap-worker.sh"]

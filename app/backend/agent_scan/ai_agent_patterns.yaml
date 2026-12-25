@@ -1,0 +1,149 @@
+version: 1
+
+frameworks:
+  python:
+    langchain:
+      patterns: ["langchain", "@tool", "BaseTool", "StructuredTool", "ChatPromptTemplate"]
+      attack_surfaces: ["L1_USER_INPUT", "L3_TOOL_CALL"]
+    langgraph:
+      patterns: ["langgraph", "StateGraph", "ToolNode", "conditional_edges"]
+      attack_surfaces: ["L3_TOOL_CALL", "L6_MULTI_AGENT"]
+    llamaindex:
+      patterns: ["llama_index", "LlamaIndex", "QueryEngine", "as_retriever"]
+      attack_surfaces: ["L2_CONTEXT_MEMORY"]
+    autogen:
+      patterns: ["autogen", "AssistantAgent", "UserProxyAgent"]
+      attack_surfaces: ["L6_MULTI_AGENT"]
+    crewai:
+      patterns: ["crewai", "Crew", "Agent(", "Task("]
+      attack_surfaces: ["L6_MULTI_AGENT"]
+    openai_tools:
+      patterns: ["tools=", "tool_calls", "function_call"]
+      attack_surfaces: ["L3_TOOL_CALL"]
+  typescript:
+    langchain_js:
+      patterns: ["@langchain", "langchain/", "DynamicStructuredTool"]
+      attack_surfaces: ["L3_TOOL_CALL"]
+    vercel_ai_sdk:
+      patterns: ["from 'ai'", "from \"ai\"", "generateText", "streamText", "tool("]
+      attack_surfaces: ["L1_USER_INPUT", "L3_TOOL_CALL"]
+    openai_tools:
+      patterns: ["tools:", "tool_calls", "function_call"]
+      attack_surfaces: ["L3_TOOL_CALL"]
+    mcp:
+      patterns: ["@modelcontextprotocol", "McpServer", "Client"]
+      attack_surfaces: ["L4_MCP_PLUGIN"]
+
+sources:
+  user_input:
+    node_subtype: USER_INPUT
+    attack_surface: L1_USER_INPUT
+    patterns: ["message", "user_message", "input(", "query"]
+  http_body:
+    node_subtype: USER_INPUT
+    attack_surface: L1_USER_INPUT
+    patterns: ["req.json", "request.json", "body.message"]
+  rag_context:
+    node_subtype: RAG_CONTEXT
+    attack_surface: L2_CONTEXT_MEMORY
+    patterns: ["retriever", "similarity_search", "as_retriever"]
+  memory_read:
+    node_subtype: MEMORY_READ
+    attack_surface: L2_CONTEXT_MEMORY
+    patterns: ["chat_history", "ConversationBufferMemory", "memory.load"]
+  tool_result:
+    node_subtype: TOOL_RESULT
+    attack_surface: L3_TOOL_CALL
+    patterns: ["tool_result", "observation"]
+  mcp_response:
+    node_subtype: MCP_RESPONSE
+    attack_surface: L4_MCP_PLUGIN
+    patterns: ["mcp_response", "callTool", "tools/call"]
+
+transforms:
+  prompt_template:
+    node_subtype: TEMPLATE_BUILDER
+    attack_surface: L1_USER_INPUT
+    patterns: ["prompt", "system", "messages", "ChatPromptTemplate", "PromptTemplate"]
+  parser:
+    node_subtype: PARSER
+    attack_surface: L1_USER_INPUT
+    patterns: ["json.loads", "JSON.parse", "yaml.safe_load"]
+  retriever:
+    node_subtype: RETRIEVER
+    attack_surface: L2_CONTEXT_MEMORY
+    patterns: ["as_retriever", "similarity_search"]
+  tool_argument_builder:
+    node_subtype: TOOL_ARGUMENT_BUILDER
+    attack_surface: L3_TOOL_CALL
+    patterns: ["parameters", "args", "tool_input"]
+
+sinks:
+  prompt:
+    node_subtype: PROMPT
+    attack_surface: L1_USER_INPUT
+    severity: MEDIUM
+    patterns: ["prompt", "system", "messages", "ChatPromptTemplate"]
+  shell:
+    node_subtype: SHELL_CMD
+    attack_surface: L3_TOOL_CALL
+    severity: CRITICAL
+    patterns: ["subprocess.run", "os.system", "exec(", "spawn(", "execFile("]
+  sql:
+    node_subtype: SQL_QUERY
+    attack_surface: L3_TOOL_CALL
+    severity: HIGH
+    patterns: [".execute(", "SELECT ", "INSERT ", "UPDATE ", "DELETE "]
+  http:
+    node_subtype: HTTP_OUT
+    attack_surface: L3_TOOL_CALL
+    severity: MEDIUM
+    patterns: ["requests.", "httpx.", "fetch(", "axios.", "urllib.request"]
+  file_write:
+    node_subtype: FILE_WRITE
+    attack_surface: L3_TOOL_CALL
+    severity: HIGH
+    patterns: ["open(", ".write(", "writeFile", "appendFile"]
+  memory_write:
+    node_subtype: MEMORY_WRITE
+    attack_surface: L2_CONTEXT_MEMORY
+    severity: HIGH
+    patterns: ["memory.save", "save_context", "vectorStore.add", "upsert("]
+  credential_use:
+    node_subtype: CREDENTIAL_USE
+    attack_surface: L5_IDENTITY_PERMISSION
+    severity: HIGH
+    patterns: ["api_key", "token", "secret", "credential"]
+  log_output:
+    node_subtype: LOG_OUTPUT
+    attack_surface: L7_OBSERVABILITY
+    severity: LOW
+    patterns: ["logger.", "console.log", "print("]
+
+guards:
+  auth:
+    node_subtype: AUTH
+    attack_surface: L5_IDENTITY_PERMISSION
+    patterns: ["current_user", "user_id", "tenant_id", "authorize", "permission"]
+  approval:
+    node_subtype: HITL_APPROVAL
+    attack_surface: L5_IDENTITY_PERMISSION
+    patterns: ["approve", "approval", "human_in_the_loop", "requires_approval"]
+  validation:
+    node_subtype: SCHEMA_VALIDATION
+    attack_surface: L3_TOOL_CALL
+    patterns: ["z.object", "BaseModel", "pydantic", "schema", "allowlist"]
+
+coverage:
+  ai_agent_flow_shell:
+    sink: shell
+    category: tool-sinks
+    owasp_agentic: ["T1 Prompt Injection", "T4 Tool Misuse"]
+  ai_agent_prompt_boundary:
+    sink: prompt
+    category: prompt-boundary
+    owasp_agentic: ["T1 Prompt Injection"]
+  ai_agent_memory_poisoning:
+    sink: memory_write
+    category: rag-memory
+    owasp_agentic: ["T3 Memory Poisoning"]

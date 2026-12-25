@@ -1,0 +1,8 @@
+**
+!requirements-linux-original-image.lock.txt
+!app/alembic.ini
+!app/backend/**
+!app/migrations/**
+!deploy/portable/backend-entrypoint.sh
+**/__pycache__/
+**/*.pyc

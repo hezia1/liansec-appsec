@@ -1,0 +1,10 @@
+rules:
+  - id: liansec-php-privacy-log-review
+    languages: [php]
+    severity: INFO
+    message: 请核对日志字段是否已经脱敏。仅凭名称不能判定隐私风险。
+    patterns:
+      - pattern: error_log($FIELD)
+      - metavariable-regex:
+          metavariable: $FIELD
+          regex: '(?i)^[$]?(?:personalEmail|contactEmail|phoneNumber|privateNote|customerPhone|nationalId)$'

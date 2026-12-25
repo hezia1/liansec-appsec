@@ -1,0 +1,20 @@
+# syntax=docker/dockerfile:1.7
+# Portable multi-stage LianSec Frontend (~45 MB, Linux AMD64)
+FROM --platform=linux/amd64 node:22-alpine AS build
+WORKDIR /src/frontend
+COPY app/frontend/package.json app/frontend/package-lock.json ./
+RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund
+COPY app/frontend/tsconfig.json app/frontend/vite.config.ts app/frontend/index.html ./
+COPY app/frontend/public ./public
+COPY app/frontend/src ./src
+RUN npm run build && find dist-next -name '*.map' -delete
+
+FROM --platform=linux/amd64 nginx:1.28-alpine AS runtime
+ENV NGINX_ENVSUBST_FILTER=^LIANSEC_ \
+    LIANSEC_PORT=18677
+RUN rm -rf /usr/share/nginx/html/* /etc/nginx/conf.d/default.conf
+COPY --from=build /src/frontend/dist-next/ /usr/share/nginx/html/
+COPY deploy/portable/nginx.conf.template /etc/nginx/templates/default.conf.template
+EXPOSE 80 8081
+HEALTHCHECK --interval=15s --timeout=3s --start-period=5s --retries=5 \
+    CMD wget -q -O /dev/null http://127.0.0.1:80/index.html || exit 1

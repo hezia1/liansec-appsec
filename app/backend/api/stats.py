@@ -1,0 +1,194 @@
+"""Statistics and trends API."""
+
+import json
+import logging
+from datetime import datetime, timedelta
+
+from fastapi import APIRouter, Depends, Query
+from sqlalchemy import func
+from sqlalchemy.orm import Session
+
+from backend.core.auth import get_current_user, get_user_project_ids
+from backend.core.database import get_db
+from backend.db.models import ScanTask, ScanFinding, ImportedReport, ImportedFinding, Project, ProjectVulnerability, User, VulnTest, VulnTestFinding
+
+logger = logging.getLogger(__name__)
+router = APIRouter(prefix="/api", tags=["stats"])
+
+
+@router.get("/projects/{project_id}/trends")
+async def project_trends(
+    project_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+    limit: int = Query(20, ge=1, le=100),
+):
+    """Return severity distribution for the last N scans of a project."""
+    accessible = get_user_project_ids(db, user)
+    if project_id not in accessible:
+        from fastapi import HTTPException
+        raise HTTPException(status_code=403, detail="No access")
+
+    scans = (
+        db.query(ScanTask)
+        .filter_by(project_id=project_id, status="completed")
+        .order_by(ScanTask.completed_at.desc())
+        .limit(limit)
+        .all()
+    )
+
+    from backend.services.risk_rollup import per_scan, task_counts
+    observations = per_scan(db,scans)
+    trends = []
+    for scan in reversed(scans):  # chronological order
+        summary = json.loads(scan.summary) if scan.summary else {}
+        if scan.id in observations:
+            summary.update(task_counts(observations[scan.id]))
+        trends.append({
+            "scan_id": scan.id,
+            "date": scan.completed_at.isoformat() if scan.completed_at else None,
+            "total": summary.get("total", 0),
+            "critical": summary.get("critical", 0),
+            "high": summary.get("high", 0),
+            "medium": summary.get("medium", 0),
+            "low": summary.get("low", 0),
+            "info": summary.get("info", 0),
+        })
+
+    return {"project_id": project_id, "trends": trends}
+
+
+@router.get("/stats/overview")
+async def global_overview(
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Global statistics overview."""
+    accessible = get_user_project_ids(db, user)
+
+    # Total scans
+    total_scans = db.query(ScanTask).filter(ScanTask.project_id.in_(accessible)).count()
+    completed_scans = db.query(ScanTask).filter(
+        ScanTask.project_id.in_(accessible), ScanTask.status == "completed"
+    ).count()
+    failed_scans = db.query(ScanTask).filter(
+        ScanTask.project_id.in_(accessible), ScanTask.status == "failed"
+    ).count()
+
+    # Average duration
+    avg_duration = (
+        db.query(func.avg(ScanTask.duration_ms))
+        .filter(ScanTask.project_id.in_(accessible), ScanTask.status == "completed")
+        .scalar()
+    )
+
+    from backend.services.risk_rollup import overview
+    rollup, _ = overview(db, accessible)
+    severity_counts = rollup["severity_counts"]
+
+    # Imported reports count
+    total_imported_reports = db.query(ImportedReport).count()
+    total_imported_findings = db.query(ImportedFinding).count()
+
+    # Vuln tests count
+    total_vuln_tests = db.query(VulnTest).filter(VulnTest.project_id.in_(accessible)).count()
+    total_vuln_test_findings = (
+        db.query(VulnTestFinding)
+        .join(VulnTest)
+        .filter(VulnTest.project_id.in_(accessible))
+        .count()
+    )
+
+    # Recent 7 days activity
+    seven_days_ago = datetime.utcnow() - timedelta(days=7)
+    recent_scans = (
+        db.query(ScanTask)
+        .filter(ScanTask.project_id.in_(accessible), ScanTask.created_at >= seven_days_ago)
+        .count()
+    )
+
+    # Active projects (scanned in last 30 days)
+    thirty_days_ago = datetime.utcnow() - timedelta(days=30)
+    active_projects = (
+        db.query(func.count(func.distinct(ScanTask.project_id)))
+        .filter(ScanTask.project_id.in_(accessible), ScanTask.created_at >= thirty_days_ago)
+        .scalar()
+    )
+
+    return {
+        "total_scans": total_scans,
+        "completed_scans": completed_scans,
+        "failed_scans": failed_scans,
+        "avg_duration_ms": int(avg_duration) if avg_duration else None,
+        "findings_by_severity": severity_counts,
+        "risk_counts": rollup["risk_counts"],
+        "total_open": rollup["total_open"],
+        "recent_7d_scans": recent_scans,
+        "active_projects": active_projects,
+        "total_projects": len(accessible),
+        "total_imported_reports": total_imported_reports,
+        "total_imported_findings": total_imported_findings,
+        "total_vuln_tests": total_vuln_tests,
+        "total_vuln_test_findings": total_vuln_test_findings,
+    }
+
+
+@router.get("/stats/project-summaries")
+async def project_summaries(
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Per-project summary for dashboard cards."""
+    accessible = get_user_project_ids(db, user)
+    projects = (
+        db.query(Project)
+        .filter(Project.is_active == True, Project.id.in_(accessible))
+        .all()
+    )
+
+    from backend.services.risk_rollup import overview
+    _, by_project = overview(db, [p.id for p in projects])
+    result = []
+    for p in projects:
+        severity_counts = by_project[p.id]["severity_counts"]
+        total_open = by_project[p.id]["total_open"]
+
+        # Total scans
+        total_scans = db.query(ScanTask).filter_by(project_id=p.id).count()
+
+        # Last scan
+        last_scan = (
+            db.query(ScanTask)
+            .filter_by(project_id=p.id)
+            .order_by(ScanTask.created_at.desc())
+            .first()
+        )
+
+        # Risk score (lightweight)
+        from backend.services.risk_scoring import calculate_project_risk
+        try:
+            risk = calculate_project_risk(db, p.id)
+        except Exception:
+            risk = {"score": 0, "grade": "A", "sast": {}, "sca": {}, "vuln_test": {}}
+
+        result.append({
+            "id": p.id,
+            "name": p.name,
+            "language": p.language,
+            "framework": p.framework,
+            "total_scans": total_scans,
+            "open_findings": severity_counts,
+            "risk_counts": by_project[p.id]["risk_counts"],
+            "total_open": total_open,
+            "last_scan_at": last_scan.created_at.isoformat() if last_scan and last_scan.created_at else None,
+            "last_scan_status": last_scan.status if last_scan else None,
+            "risk_score": risk.get("score", 0),
+            "risk_grade": risk.get("grade", "A"),
+            "risk_sast": round(risk.get("sast", {}).get("sub_score", 0), 1),
+            "risk_sca": round(risk.get("sca", {}).get("sub_score", 0), 1),
+            "risk_vuln_test": round(risk.get("vuln_test", {}).get("sub_score", 0), 1),
+        })
+
+    # Sort: highest risk score first
+    result.sort(key=lambda x: x["risk_score"], reverse=True)
+    return result

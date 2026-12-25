@@ -1,0 +1,12 @@
+import { useState } from 'react';
+import type { FormEvent } from 'react';
+import { api, explain } from './api';
+import { State, useRemote } from './ui';
+import { idOf, items, text } from './workbench';
+import type { Row } from './workbench';
+
+export function SrcBountyEditor({id,initial,after}:{id:string;initial:Row;after:()=>void}){
+    const [values,setValues]=useState<Row>(initial),[touched,setTouched]=useState(new Set<string>()),[busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');const options=useRemote<Row>('/api/src-reports/options');const versions=items(options.data?.rule_versions);const set=(key:string,value:string)=>{setValues({...values,[key]:value});setTouched(previous=>new Set(previous).add(key));setNotice('');};
+    async function submit(event:FormEvent){event.preventDefault();setBusy(true);setError('');setNotice('');try{const payload:Row={};for(const key of touched){let value=values[key];if(value==='')value=null;if(key==='bounty_rule_version_id'&&value!==null)value=Number(value);payload[key]=value;}await api('/api/src-reports/'+id+'/bounty-config',{method:'PATCH',body:JSON.stringify(payload)});setTouched(new Set());setNotice('赏金与外部报告设置已保存');after();}catch(e){setError(explain(e));}finally{setBusy(false);}}
+    return <State loading={options.loading} error={options.error}><form onSubmit={submit} className="request-form"><fieldset disabled={busy}>{[['external_id','外部报告编号'],['external_title','外部报告标题'],['external_url','外部报告地址'],['submitter_handle','提交者账号'],['submitted_at','提交时间（ISO 8601）']].map(([key,title])=><label key={key}>{title}<input type={key==='external_url'?'url':'text'} value={values[key]==null?'':String(values[key])} onChange={e=>set(key,e.target.value)}/></label>)}<label>固定赏金规则版本<select value={values.bounty_rule_version_id==null?'':String(values.bounty_rule_version_id)} onChange={e=>set('bounty_rule_version_id',e.target.value)}><option value="">不固定版本</option>{values.bounty_rule_version_id!=null&&!versions.some(v=>v.id===values.bounty_rule_version_id)&&<option value={String(values.bounty_rule_version_id)}>当前版本 #{text(values.bounty_rule_version_id)}</option>}{versions.map(v=><option key={idOf(v)} value={idOf(v)}>规则集 #{text(v.rule_set_id)} · 版本 {text(v.version_number)}</option>)}</select></label><p className="muted">只保存改动字段；清空可选字段后保存会移除原值。</p>{error&&<p className="notice error" role="alert">{error}</p>}{notice&&<p className="notice success" role="status">{notice}</p>}<button disabled={busy||!touched.size}>{busy?'正在保存…':'保存赏金设置'}</button></fieldset></form></State>;
+}

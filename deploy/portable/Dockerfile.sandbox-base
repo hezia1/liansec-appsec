@@ -1,0 +1,20 @@
+# syntax=docker/dockerfile:1.7
+# Slim dedicated base image for Agent & Extension dynamic sandbox (~300 MB, Linux AMD64).
+# Replaces reusing the multi-GB full scanner worker image as SANDBOX_BASE_IMAGE.
+FROM --platform=linux/amd64 python:3.12-slim AS runtime
+ENV DEBIAN_FRONTEND=noninteractive \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+RUN --mount=type=cache,id=apt-sandbox,target=/var/cache/apt,sharing=locked \
+    apt-get update && apt-get install -y --no-install-recommends \
+      bash ca-certificates curl git nodejs npm strace procps iproute2 \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN useradd -u 1100 -m -s /bin/bash sandbox \
+    && mkdir -p /sandbox /workspace \
+    && chown -R sandbox:sandbox /sandbox /workspace
+
+WORKDIR /workspace
+USER sandbox
+CMD ["sleep", "infinity"]

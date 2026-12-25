@@ -1,0 +1,180 @@
+/* 砺安 (LianSec) · Native Pentest Workspace — Synchronized with Main Site unified-theme.css */
+html:root {
+  --brand-core: #14283a;
+  --brand-ai-start: #087568;
+  --brand-ai-end: #0a9581;
+  --accent-color: #087568;
+  --accent-hover: #055c52;
+  --bg-primary: #ffffff;
+  --bg-secondary: #f3f6f8;
+  --bg-tertiary: #f7fafb;
+  --card-bg: #ffffff;
+  --input-bg: #ffffff;
+  --text-primary: #14283a;
+  --text-secondary: #4e6474;
+  --text-muted: #5c7384;
+  --border-color: #dce5ea;
+  --ui-radius-card: 12px;
+  --ui-radius-control: 8px;
+  --ui-shadow: 0 1px 2px rgba(16, 38, 55, 0.04), 0 4px 12px rgba(16, 38, 55, 0.03);
+  --studio-action: #07786a;
+  --studio-hover: #055c52;
+  --studio-soft: #e4f5f0;
+  --studio-ring: rgba(8, 117, 104, 0.24);
+}
+
+html:root[data-theme="dark"] {
+  --brand-core: #ebf2f5;
+  --brand-ai-start: #54dbb8;
+  --brand-ai-end: #37bda3;
+  --accent-color: #54dbb8;
+  --accent-hover: #85f4d8;
+  --bg-primary: #152532;
+  --bg-secondary: #0d1822;
+  --bg-tertiary: #1b2f3f;
+  --card-bg: #152532;
+  --input-bg: #152532;
+  --text-primary: #ebf2f5;
+  --text-secondary: #b9cdd9;
+  --text-muted: #98b1c1;
+  --border-color: #2a3f4f;
+  --ui-shadow: 0 2px 10px rgba(0, 0, 0, 0.24);
+  --studio-action: #0b8274;
+  --studio-hover: #0e9686;
+  --studio-soft: rgba(84, 219, 184, 0.14);
+  --studio-ring: rgba(84, 219, 184, 0.28);
+}
+
+html body {
+  font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei UI", -apple-system, BlinkMacSystemFont, sans-serif;
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+html body .container > header {
+  min-height: 60px;
+  background: var(--bg-primary);
+  border-bottom: 1px solid var(--border-color);
+  box-shadow: none;
+}
+
+html body #main-sidebar {
+  width: 224px;
+  background: linear-gradient(180deg, #0f2435 0%, #0b1c2a 100%);
+  border-color: rgba(255, 255, 255, 0.08);
+  color: #d6e4ed;
+  box-shadow: 2px 0 12px rgba(8, 20, 32, 0.14);
+}
+
+#main-sidebar .nav-section-label {
+  color: #8ea9ba !important;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+}
+
+#main-sidebar .nav-item-content span,
+#main-sidebar .nav-submenu-item span {
+  color: inherit !important;
+}
+
+html body .container .dashboard-kpi-card {
+  background: var(--bg-primary) !important;
+}
+
+html body .container .main-content {
+  background: var(--bg-secondary) !important;
+}
+
+html body .brand-logo {
+  filter: hue-rotate(-83deg) saturate(0.83) brightness(0.89);
+}
+
+html body #main-sidebar .nav-item.active .nav-item-content svg {
+  color: #54dbb8 !important;
+}
+
+html body .version-badge {
+  background: var(--studio-soft);
+  color: var(--accent-color);
+  border-color: transparent;
+}
+
+#main-sidebar :is(.nav-item, .nav-item-content, .nav-submenu, .nav-submenu-item) {
+  color: #d6e4ed !important;
+  background: transparent !important;
+  border-radius: 8px;
+}
+
+#main-sidebar :is(.nav-item-content, .nav-submenu-item):hover {
+  color: #ffffff !important;
+  background: rgba(255, 255, 255, 0.08) !important;
+}
+
+#main-sidebar .nav-item.active > .nav-item-content,
+#main-sidebar .nav-submenu-item.active {
+  background: rgba(16, 138, 120, 0.24) !important;
+  color: #7ef2d5 !important;
+  box-shadow: inset 3px 0 0 #54dbb8 !important;
+}
+
+#main-sidebar .nav-item-content svg,
+#main-sidebar .nav-submenu-item svg {
+  color: inherit !important;
+}
+
+html body .btn-primary:not(:disabled) {
+  background: var(--studio-action);
+  border-color: var(--studio-action);
+  color: #ffffff;
+  border-radius: var(--ui-radius-control);
+  box-shadow: none;
+}
+
+html body .btn-primary:not(:disabled):hover {
+  background: var(--studio-hover);
+  border-color: var(--studio-hover);
+}
+
+html body #liansec-return {
+  display: inline-flex;
+  align-items: center;
+  min-height: 34px;
+  padding: 6px 12px !important;
+  background: var(--studio-soft);
+  border: 1px solid transparent !important;
+  border-radius: var(--ui-radius-control) !important;
+  color: var(--accent-color) !important;
+  font-weight: 600;
+  font-size: 13px;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+html body #liansec-return:hover {
+  border-color: var(--accent-color) !important;
+}
+
+html body .page-header h2 {
+  color: var(--text-primary);
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+html body :is(.dashboard-kpi-card, .dashboard-card, .dashboard-section, .projects-panel, .asset-panel) {
+  border-color: var(--border-color);
+  border-radius: var(--ui-radius-card);
+  box-shadow: var(--ui-shadow);
+}
+
+html body :is(input, textarea, select):focus {
+  border-color: var(--accent-color);
+  box-shadow: 0 0 0 3px var(--studio-ring);
+}
+
+html body :is(button, a, input, textarea, select):focus-visible {
+  outline: 2px solid var(--accent-color);
+  outline-offset: 2px;
+}

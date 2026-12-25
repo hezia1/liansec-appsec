@@ -1,0 +1,15 @@
+**
+!provenance/checkov-original.lock.txt
+!provenance/worker-python-native.lock.txt
+!app/alembic.ini
+!app/backend/**
+!app/migrations/**
+!app/bundled-skills/**
+!app/semgrep-rules/**
+!deploy/managed-tool
+!deploy/bootstrap-worker.sh
+!deploy/portable/worker-entrypoint.sh
+!deploy/portable/init-dbs.sh
+**/__pycache__/
+**/*.pyc
+app/bundled-skills/android-vuln-analyzer/examples/phemex/key.pem

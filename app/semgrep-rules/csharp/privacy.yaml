@@ -1,0 +1,10 @@
+rules:
+  - id: liansec-csharp-privacy-log-review
+    languages: [csharp]
+    severity: INFO
+    message: 请核对日志字段是否已经脱敏。仅凭名称不能判定隐私风险。
+    patterns:
+      - pattern: Console.WriteLine($FIELD)
+      - metavariable-regex:
+          metavariable: $FIELD
+          regex: '(?i)^[$]?(?:personalEmail|contactEmail|phoneNumber|privateNote|customerPhone|nationalId)$'

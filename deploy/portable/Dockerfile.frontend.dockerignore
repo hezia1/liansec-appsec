@@ -1,0 +1,11 @@
+**
+!app/frontend/package.json
+!app/frontend/package-lock.json
+!app/frontend/tsconfig.json
+!app/frontend/vite.config.ts
+!app/frontend/index.html
+!app/frontend/public/**
+!app/frontend/src/**
+!deploy/portable/nginx.conf.template
+**/node_modules/
+**/*.map

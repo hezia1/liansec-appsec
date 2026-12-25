@@ -1,0 +1,918 @@
+{
+  "stage": "frontend_source13_usability_delivered_for_user_testing",
+  "complete": true,
+  "main_frontend_replaced": true,
+  "preview_url": "http://127.0.0.1:18679/",
+  "retained_routes": 35,
+  "routes": {
+    "/login": {
+      "status": "implemented_and_locally_verified_for_user_testing",
+      "tested": [
+        "simple_login",
+        "restricted_account_login",
+        "session_expiry",
+        "dynamic_only_module_login_lands_on_accessible_route"
+      ],
+      "source": "src/auth.tsx",
+      "historical_verification_topics": [
+        "external_sso",
+        "full_role_matrix"
+      ],
+      "implemented_before_acceptance": [],
+      "source12_suites": [
+        "workflows",
+        "validation",
+        "configuration"
+      ]
+    },
+    "/agent-scan/public/reports/:token": {
+      "status": "implemented_and_locally_verified_for_user_testing",
+      "tested": [
+        "source_build_only"
+      ],
+      "source": "src/routes.tsx",
+      "historical_verification_topics": [
+        "full_workflow_and_permission_acceptance"
+      ],
+      "implemented_before_acceptance": [
+        "readable_summary_coverage_findings_filters"
+      ],
+      "source12_suites": [
+        "management"
+      ]
+    },
+    "/report-shares/public/:token": {
+      "status": "implemented_and_locally_verified_for_user_testing",
+      "tested": [
+        "invalid_token_without_login",
+        "valid_anonymous_data_report",
+        "valid_public_html_report",
+        "origin_and_port_preserved"
+      ],
+      "source": "src/routes.tsx",
+      "historical_verification_topics": [
+        "expiry_and_revocation_matrix"
+      ],
+      "implemented_before_acceptance": [
+        "readable_summary_findings_filters"
+      ],
+      "source12_suites": [
+        "management",
+        "extras"
+      ]
+    },
+    "/": {
+      "status": "implemented_and_locally_verified_for_user_testing",
+      "tested": [
+        "assistant_route"
+      ],
+      "source": "src/routes.tsx",
+      "historical_verification_topics": [
+        "real_model_workflows"
+      ],
+      "implemented_before_acceptance": [
+        "actual_context_selectors",
+        "session_management",
+        "stream_boundary_handling_and_partial_output"
+      ],
+      "source12_suites": [
+        "assistant",
+        "model_execution"
+      ]
+    },
+    "/dashboard": {
+      "status": "implemented_and_locally_verified_for_user_testing",
+      "tested": [
+        "route_read_smoke"
+      ],
+      "source": "src/routes.tsx",
+      "historical_verification_topics": [
+        "full_workflow_and_permission_acceptance"
+      ],
+      "implemented_before_acceptance": [],
+      "source12_suites": [
+        "workflows",
+        "projects"
+      ]
+    },
+    "/aspm": {
+      "status": "implemented_and_locally_verified_for_user_testing",
+      "tested": [
+        "route_read_smoke"
+      ],
+      "source": "src/routes.tsx",
+      "historical_verification_topics": [
+        "full_workflow_and_permission_acceptance"
+      ],
+      "implemented_before_acceptance": [],
+      "source12_suites": [
+        "workflows",
+        "projects"
+      ]
+    },
+    "/projects": {
+      "status": "implemented_and_locally_verified_for_user_testing",
+      "tested": [
+        "real_create_project",
+        "search_empty_state",
+        "batch_csv_validation_preview",
+        "vendor_creation_and_archive",
+        "csv_bom_and_zip_actual_import",
+        "csv_row_error_and_partial_failure",
+        "owned_staging_and_replay_protection",
+        "batch_project_and_module_write_boundaries",
+        "browser_batch_submit_and_cancel",
+        "single_worker_batch_sca_and_per_item_failure"
+      ],
+      "source": "src/routes.tsx",
+      "historical_verification_topics": [
+        "vendor_edit_metadata_and_role_matrix",
+        "full_batch_role_and_failure_matrix",
+        "real_model_batch_skill_creation"
+      ],
+      "implemented_before_acceptance": [],
+      "source12_suites": [
+        "projects",
+        "batch",
+        "batch_execution"
+      ]
+    },
+    "/projects/:id": {
+      "status": "implemented_and_locally_verified_for_user_testing",
+      "tested": [
+        "real_source_upload",
+        "asset_tabs_render",
+        "deep_link_reload",
+        "project_report_share_and_html_download",
+        "real_grype_results_in_ledger",
+        "lifecycle_status_and_severity_write",
+        "false_positive_mark_and_undo",
+        "status_filter",
+        "populated_supply_components_and_cves",
+        "actual_cyclonedx_download",
+        "project_viewer_read_and_write_boundaries",
+        "member_add_and_role_change",
+        "owner_only_member_controls",
+        "runtime_create_and_partial_edit",
+        "runtime_scope_rate_safe_mode_preservation",
+        "project_edit_preload_and_partial_save",
+        "project_skill_association_and_primary",
+        "editor_and_viewer_runtime_boundaries",
+        "policy_preload_partial_save_and_draft_preservation",
+        "schedule_create_edit_trigger_queue_refresh_and_delete",
+        "grc_secret_preservation_and_remove",
+        "knowledge_fact_strategy_seed_edge_deprecate_delete",
+        "graph_labels_search_zoom_and_node_detail",
+        "archive_and_explicit_hard_delete",
+        "project_module_viewer_direct_write_denials",
+        "cross_page_selection_and_filter_reset",
+        "selected_bulk_status_and_severity_updates",
+        "effective_severity_filter_summary_and_sort",
+        "filtered_markdown_export_and_unicode_filename",
+        "restore_original_severity",
+        "stale_and_cross_project_batches_are_atomic",
+        "merge_preserves_three_foreign_key_types",
+        "transactional_merge_alias_history_and_original_finding_digest",
+        "source_retest_actual_queue_and_scan_navigation",
+        "retest_project_module_and_owner_api_key_boundaries",
+        "ledger_narrow_viewport",
+        "supply_task_branch_history_and_completion_refresh",
+        "component_manual_override_preload_null_auto_and_cross_page_bulk",
+        "component_branch_atomicity_and_full_supply_write_role_guards",
+        "dependency_relation_internal_and_license_risk_filters",
+        "cyclonedx_spdx_csv_unicode_project_downloads",
+        "upgrade_cache_progress_failure_stale_and_non_ai_provenance",
+        "upgrade_export_legacy_recommendations_and_task_type_guard",
+        "historical_graph_and_partial_coverage_warning",
+        "actual_offline_npm_lockfile_direct_transitive_paths",
+        "supply_narrow_viewport"
+      ],
+      "source": "src/routes.tsx",
+      "historical_verification_topics": [
+        "full_transitive_sbom_graph",
+        "remaining_policy_fields_and_schedule_timing_matrix",
+        "remaining_vulnerability_bulk_fp_and_full_filter_role_matrix",
+        "merged_duplicate_reconciliation_on_followup_scans",
+        "real_sast_dast_retest_with_model",
+        "sca_conversation_full_lifecycle",
+        "complex_dependency_ecosystems_and_historical_report_consistency",
+        "real_model_and_registry_upgrade_plan_effects"
+      ],
+      "implemented_before_acceptance": [
+        "member_and_skill_selectors",
+        "vulnerability_fp_filter_and_bulk_per_item_results",
+        "supply_chain_context_sessions",
+        "owner_only_project_key_mutations",
+        "directed_graph_node_edge_details_and_unresolved_edge_list",
+        "knowledge_pagination_search_full_record_edit",
+        "knowledge_relation_and_strategy_actual_fact_pickers"
+      ],
+      "source12_suites": [
+        "projects",
+        "configuration",
+        "complete",
+        "supply",
+        "vulnerabilities"
+      ]
+    },
+    "/groups": {
+      "status": "implemented_and_locally_verified_for_user_testing",
+      "tested": [
+        "create_project_group",
+        "group_create_edit_delete_preserves_member_projects",
+        "groups_module_user_no_admin_controls"
+      ],
+      "source": "src/routes.tsx",
+      "historical_verification_topics": [
+        "full_group_role_matrix"
+      ],
+      "implemented_before_acceptance": [],
+      "source12_suites": [
+        "projects"
+      ]
+    },
+    "/groups/:id": {
+      "status": "implemented_and_locally_verified_for_user_testing",
+      "tested": [
+        "add_project_membership",
+        "topology_edge_create_edit_delete",
+        "scoped_nodes_and_edges_hide_nonmember_projects"
+      ],
+      "source": "src/routes.tsx",
+      "historical_verification_topics": [
+        "populated_attack_chains_and_risk_correlation",
+        "full_group_role_matrix"
+      ],
+      "implemented_before_acceptance": [
+        "actual_project_join_and_topology_selectors",
+        "correlation_filters",
+        "actual_analysis_job_polling",
+        "ordered_attack_chain_steps_graph",
+        "group_scoped_project_snapshot"
+      ],
+      "source12_suites": [
+        "projects"
+      ]
+    },
+    "/agent-scan": {
+      "status": "implemented_and_locally_verified_for_user_testing",
+      "tested": [
+        "route_read_smoke"
+      ],
+      "source": "src/routes.tsx",
+      "historical_verification_topics": [
+        "full_workflow_and_permission_acceptance"
+      ],
+      "implemented_before_acceptance": [],
+      "source12_suites": [
+        "agent"
+      ]
+    },
+    "/agent-scan/new": {
+      "status": "implemented_and_locally_verified_for_user_testing",
+      "tested": [
+        "create_target_and_rule_only_queue_submission",
+        "archive_upload_to_owned_target",
+        "mcp_vault_import_to_registered_target",
+        "actual_target_read_and_fixed_submission"
+      ],
+      "source": "src/routes.tsx",
+      "historical_verification_topics": [
+        "remaining_source_and_target_type_matrix",
+        "real_model_and_sandbox_execution"
+      ],
+      "implemented_before_acceptance": [
+        "typed_target_source_credential_and_archive_registration"
+      ],
+      "source12_suites": [
+        "agent",
+        "agent_execution",
+        "model_execution"
+      ]
+    },
+    "/agent-scan/:id": {
+      "status": "implemented_and_locally_verified_for_user_testing",
+      "tested": [
+        "history_sandbox_log_lifecycle_tabs",
+        "owned_queue_cancel_and_terminal_delete",
+        "module_viewer_write_denials",
+        "actual_rules_worker_and_html_report",
+        "actual_rerun_preserves_two_run_histories"
+      ],
+      "source": "src/routes.tsx",
+      "historical_verification_topics": [
+        "populated_findings_verdict_and_memory",
+        "tool_execution_and_run_exports"
+      ],
+      "implemented_before_acceptance": [
+        "query_parameter_verdict_editor",
+        "target_false_positive_memory_lifecycle",
+        "contextual_skill_feedback",
+        "explicit_public_share_creation_and_history_revocation",
+        "task_reads_do_not_create_links_in_new_UI",
+        "sandbox_platform_profile_timeout_options",
+        "historical_run_findings_coverage_sandbox_logs_diagnostics"
+      ],
+      "source12_suites": [
+        "agent",
+        "agent_execution",
+        "feedback",
+        "management"
+      ]
+    },
+    "/scans": {
+      "status": "implemented_and_locally_verified_for_user_testing",
+      "tested": [
+        "live_list"
+      ],
+      "source": "src/routes.tsx",
+      "historical_verification_topics": [
+        "all_filters_and_pagination_combinations"
+      ],
+      "implemented_before_acceptance": [
+        "type_mode_branch_trigger_search_filters"
+      ],
+      "source12_suites": [
+        "workflows",
+        "vulnerabilities"
+      ]
+    },
+    "/scans/:id": {
+      "status": "implemented_and_locally_verified_for_user_testing",
+      "tested": [
+        "real_queue_submission_and_cancellation",
+        "log_diagnostic_and_sca_tabs",
+        "actual_offline_sca_worker_execution",
+        "actual_trivy_checkov_dockerfile_execution",
+        "terminal_progress_and_log_refresh",
+        "real_findings_recommendations_and_severity_filter",
+        "actual_report_html_download",
+        "bounded_iac_evidence_read",
+        "project_viewer_and_nonmember_access",
+        "module_viewer_mutations_and_owner_api_key_denied",
+        "module_viewer_schedule_mutations_denied",
+        "multiple_permission_groups_highest_role",
+        "scan_editor_controls_without_projects_module",
+        "personal_api_key_read_capability_contract",
+        "real_worker_retest_configuration_error_and_needs_review_result",
+        "retest_terminal_status_and_log_refresh",
+        "execution_end_distinguished_from_unconfigured_verification_needs_review"
+      ],
+      "source": "src/routes.tsx",
+      "historical_verification_topics": [
+        "failed_cancelled_timeout_and_retry_execution_matrix",
+        "stored_source_snippet_completeness",
+        "all_scan_modes_and_tools",
+        "real_sast_model_execution"
+      ],
+      "implemented_before_acceptance": [
+        "contextual_skill_feedback",
+        "contextual_assistant_sessions",
+        "pr_webhook_retry_explanation"
+      ],
+      "source12_suites": [
+        "scan_execution",
+        "retest_execution",
+        "vulnerabilities"
+      ]
+    },
+    "/skills": {
+      "status": "implemented_and_locally_verified_for_user_testing",
+      "tested": [
+        "register_skill_metadata",
+        "single_zip_import",
+        "metadata_preload_and_partial_edit",
+        "content_edit_with_version_conflict",
+        "reload_after_conflict",
+        "actual_zip_download_and_content_validation",
+        "non_owner_read_and_write_boundaries"
+      ],
+      "source": "src/routes.tsx",
+      "historical_verification_topics": [
+        "batch_archive_import",
+        "AI_creation_and_feedback_lifecycle",
+        "delete_and_failure_matrix"
+      ],
+      "implemented_before_acceptance": [
+        "actual_finding_source_selection",
+        "proposal_diff_gate_scope_status",
+        "fixed_base_hash_and_lifecycle_capabilities",
+        "creation_task_polling_and_owned_cancel",
+        "administrator_batch_import_visibility"
+      ],
+      "source12_suites": [
+        "configuration",
+        "feedback",
+        "workflows"
+      ]
+    },
+    "/ai-chat": {
+      "status": "implemented_and_locally_verified_for_user_testing",
+      "tested": [
+        "create_persisted_session_and_disabled_ai_error"
+      ],
+      "source": "src/routes.tsx",
+      "historical_verification_topics": [
+        "real_model_streaming_tools_and_scoped_sessions"
+      ],
+      "implemented_before_acceptance": [
+        "actual_context_selectors",
+        "context_deep_links",
+        "session_management",
+        "stream_boundary_handling_and_partial_output",
+        "chat_authorized_context_options_and_cross_page_selected_context"
+      ],
+      "source12_suites": [
+        "assistant",
+        "model_execution"
+      ]
+    },
+    "/reports": {
+      "status": "implemented_and_locally_verified_for_user_testing",
+      "tested": [
+        "route_read_smoke",
+        "real_json_import_and_populated_findings",
+        "invalid_json_visible_error",
+        "analysis_status_and_error_panel",
+        "delete_removes_stale_detail"
+      ],
+      "source": "src/reports.tsx",
+      "historical_verification_topics": [
+        "pdf_and_other_report_formats",
+        "ai_assessment_execution_and_complete_state_matrix",
+        "full_reports_role_and_scope_matrix"
+      ],
+      "implemented_before_acceptance": [
+        "actual_share_source_selection",
+        "share_history_link_recovery_and_revocation",
+        "typed_json_pdf_import_and_project_options",
+        "import_history_filters_and_json_export"
+      ],
+      "source12_suites": [
+        "reports",
+        "management",
+        "extras"
+      ]
+    },
+    "/src-reports": {
+      "status": "implemented_and_locally_verified_for_user_testing",
+      "tested": [
+        "route_read_smoke",
+        "manual_markdown_upload_without_auto_ai_parse",
+        "owned_mcp_metadata_edit_keeps_vault_bindings",
+        "masked_mcp_replacement_rejected",
+        "referenced_profile_delete_conflict",
+        "external_draft_edit_approval_cancel_and_explicit_send_payload"
+      ],
+      "source": "src/reports.tsx",
+      "historical_verification_topics": [
+        "real_mcp_fetch_history_and_external_writeback",
+        "full_src_mcp_configuration_and_role_matrix"
+      ],
+      "implemented_before_acceptance": [
+        "dedicated_upload_project_auth_and_bounty_selection",
+        "inbox_server_filters_and_periodic_task_filters"
+      ],
+      "source12_suites": [
+        "reports"
+      ]
+    },
+    "/src-reports/periodic/new": {
+      "status": "implemented_and_locally_verified_for_user_testing",
+      "tested": [
+        "schedule_and_skill_file_create",
+        "skill_file_create_with_project_and_schedule"
+      ],
+      "source": "src/reports.tsx",
+      "historical_verification_topics": [
+        "mcp_source_and_real_notification_connectivity"
+      ],
+      "implemented_before_acceptance": [
+        "dedicated_skill_mcp_project_schedule_approval_notification_rule_form"
+      ],
+      "source12_suites": [
+        "reports",
+        "workflows"
+      ]
+    },
+    "/src-reports/periodic/:id/edit": {
+      "status": "implemented_and_locally_verified_for_user_testing",
+      "tested": [
+        "reads_existing_configuration",
+        "typed_partial_json_preserves_untouched_fields",
+        "explicit_optional_null_clear",
+        "direct_readonly_route_hides_editor"
+      ],
+      "source": "src/reports.tsx",
+      "historical_verification_topics": [
+        "source_switch_and_remaining_schedule_fields_matrix"
+      ],
+      "implemented_before_acceptance": [
+        "dirty_typed_periodic_configuration_and_actual_option_selection"
+      ],
+      "source12_suites": [
+        "reports"
+      ]
+    },
+    "/src-reports/periodic/:id/executions/:execId": {
+      "status": "implemented_and_locally_verified_for_user_testing",
+      "tested": [
+        "source_build_only",
+        "seeded_review_states_actual_approve_reject_and_queue_continuation",
+        "supported_finding_update_without_secret_submission",
+        "review_status_controls",
+        "project_and_module_role_boundaries"
+      ],
+      "source": "src/reports.tsx",
+      "historical_verification_topics": [
+        "real_model_pipeline_and_external_submission",
+        "remaining_execution_status_and_role_matrix",
+        "explicit_credential_remove_and_remaining_field_validation"
+      ],
+      "implemented_before_acceptance": [
+        "selected_findings_review_submit",
+        "record_json_export",
+        "verification_task_evidence_links",
+        "cooperative_cancel_request_stop_confirmation_and_child_ownership"
+      ],
+      "source12_suites": [
+        "reports",
+        "periodic_execution"
+      ]
+    },
+    "/src-reports/periodic/:id": {
+      "status": "implemented_and_locally_verified_for_user_testing",
+      "tested": [
+        "created_task_detail",
+        "pause_resume_and_delete",
+        "project_reader_can_read_details_without_editor_role",
+        "module_viewer_denied_direct_mutations"
+      ],
+      "source": "src/reports.tsx",
+      "historical_verification_topics": [
+        "real_periodic_fetch_parse_verify_pipeline",
+        "external_history_and_notification_matrix"
+      ],
+      "implemented_before_acceptance": [
+        "actual_execution_navigation",
+        "source_specific_history_and_targeted_fetch_forms",
+        "record_json_export"
+      ],
+      "source12_suites": [
+        "reports",
+        "periodic_execution"
+      ]
+    },
+    "/src-reports/:id": {
+      "status": "implemented_and_locally_verified_for_user_testing",
+      "tested": [
+        "source_build_only",
+        "actual_file_download",
+        "supported_finding_fields_and_partial_edit",
+        "credential_preservation",
+        "review_status_persistence_by_id",
+        "project_reader_no_write_controls",
+        "finding_delete_and_detail_cleanup"
+      ],
+      "source": "src/reports.tsx",
+      "historical_verification_topics": [
+        "model_parse_reverify_and_full_bounty_workflows",
+        "src_refresh_navigation_and_full_role_matrix",
+        "explicit_credential_remove_and_remaining_field_validation"
+      ],
+      "implemented_before_acceptance": [
+        "raw_report_text_reading",
+        "actual_finding_selection_submission",
+        "fixed_latest_bounty_evaluation_override",
+        "dirty_external_metadata_and_rule_version_selection",
+        "verification_task_evidence_links"
+      ],
+      "source12_suites": [
+        "reports"
+      ]
+    },
+    "/vuln-tests": {
+      "status": "implemented_and_locally_verified_for_user_testing",
+      "tested": [
+        "web_task_submission",
+        "seven_web_mobile_mode_submissions",
+        "actual_project_runtime_options_and_target_prefill",
+        "typed_file_upload_metadata",
+        "authentication_secret_not_echoed",
+        "list_type_mode_search_filters",
+        "dynamic_only_account_module_landing",
+        "mobile_layout"
+      ],
+      "source": "src/validation.tsx",
+      "historical_verification_topics": [
+        "real_web_mobile_effects",
+        "all_authentication_runtime_combinations",
+        "full_role_matrix"
+      ],
+      "implemented_before_acceptance": [],
+      "source12_suites": [
+        "validation"
+      ]
+    },
+    "/vuln-tests/:id": {
+      "status": "implemented_and_locally_verified_for_user_testing",
+      "tested": [
+        "queue_cancellation",
+        "actual_retry_and_terminal_delete",
+        "project_viewer_write_denial",
+        "removed_member_read_denial",
+        "authenticated_fixture_image_evidence",
+        "fixture_findings_false_positive_and_undo",
+        "fixture_logs_strategy_and_markdown_download",
+        "guidance_actual_redis_receiver_and_no_listener_failure",
+        "actual_worker_cancelled_delivery_not_restarted",
+        "actual_worker_unavailable_environment_failure_and_retry_UI"
+      ],
+      "source": "src/validation.tsx",
+      "historical_verification_topics": [
+        "real_model_target_findings_reports",
+        "mobile_device_execution",
+        "complex_running_cancellation_races",
+        "complex_strategy_evidence_and_full_role_matrix"
+      ],
+      "implemented_before_acceptance": [
+        "contextual_assistant_session"
+      ],
+      "source12_suites": [
+        "validation",
+        "validation_execution"
+      ]
+    },
+    "/api-guide": {
+      "status": "implemented_and_locally_verified_for_user_testing",
+      "tested": [
+        "route_read_smoke"
+      ],
+      "source": "src/routes.tsx",
+      "historical_verification_topics": [
+        "full_workflow_and_permission_acceptance"
+      ],
+      "implemented_before_acceptance": [],
+      "source12_suites": [
+        "workflows"
+      ]
+    },
+    "/api-keys": {
+      "status": "implemented_and_locally_verified_for_user_testing",
+      "tested": [
+        "personal_key_creation",
+        "personal_key_revocation"
+      ],
+      "source": "src/routes.tsx",
+      "historical_verification_topics": [
+        "project_global_key_scope_matrix"
+      ],
+      "implemented_before_acceptance": [],
+      "source12_suites": [
+        "workflows",
+        "projects",
+        "configuration"
+      ]
+    },
+    "/users": {
+      "status": "implemented_and_locally_verified_for_user_testing",
+      "tested": [
+        "create_user",
+        "create_module_permission_group",
+        "readonly_navigation_and_direct_admin_denial"
+      ],
+      "source": "src/routes.tsx",
+      "historical_verification_topics": [
+        "all_role_intersections_and_permission_group_updates"
+      ],
+      "implemented_before_acceptance": [
+        "dirty_user_edits"
+      ],
+      "source12_suites": [
+        "workflows",
+        "configuration",
+        "projects"
+      ]
+    },
+    "/audit": {
+      "status": "implemented_and_locally_verified_for_user_testing",
+      "tested": [
+        "route_read_smoke"
+      ],
+      "source": "src/routes.tsx",
+      "historical_verification_topics": [
+        "full_workflow_and_permission_acceptance"
+      ],
+      "implemented_before_acceptance": [
+        "resource_filter_timestamp_and_all_filtered_record_export"
+      ],
+      "source12_suites": [
+        "management"
+      ]
+    },
+    "/admin/failures": {
+      "status": "implemented_and_locally_verified_for_user_testing",
+      "tested": [
+        "route_read_smoke"
+      ],
+      "source": "src/routes.tsx",
+      "historical_verification_topics": [
+        "full_workflow_and_permission_acceptance"
+      ],
+      "implemented_before_acceptance": [
+        "full_supported_filters_offset_pagination_and_exports"
+      ],
+      "source12_suites": [
+        "management"
+      ]
+    },
+    "/admin/bounty-rules": {
+      "status": "implemented_and_locally_verified_for_user_testing",
+      "tested": [
+        "route_read_smoke"
+      ],
+      "source": "src/routes.tsx",
+      "historical_verification_topics": [
+        "full_workflow_and_permission_acceptance"
+      ],
+      "implemented_before_acceptance": [
+        "parse_edit_clone_draft_publish_version_workflow"
+      ],
+      "source12_suites": [
+        "management"
+      ]
+    },
+    "/settings": {
+      "status": "implemented_and_locally_verified_for_user_testing",
+      "tested": [
+        "read_settings_and_model_inputs",
+        "changed_setting_only_save",
+        "preserve_untouched_secret",
+        "saved_model_preload_and_protocol_switch",
+        "preserve_blank_model_key",
+        "credential_vault_create_edit_and_resolve",
+        "credential_omitted_fields_preserved",
+        "reject_masked_configuration_overwrite",
+        "credential_owner_boundary",
+        "sso_create_edit_preserve_secret_and_remove"
+      ],
+      "source": "src/routes.tsx",
+      "historical_verification_topics": [
+        "tool_repository_notification_configuration",
+        "real_model_and_sso_connections",
+        "remaining_configuration_error_and_clear_matrix"
+      ],
+      "implemented_before_acceptance": [
+        "explicit_secret_clear_and_blank_preservation",
+        "dedicated_credential_token_hosts_and_explicit_replacements",
+        "sso_discovery_prefill_and_mapping_json_inputs",
+        "provider_scoped_model_format_validation",
+        "structured_sandbox_runtime_profiles",
+        "structured_maven_credentials_masked_password_merge",
+        "deepseek_template_and_custom_models",
+        "explicit_dual_protocol_configuration",
+        "per_module_model_connection_visibility"
+      ],
+      "source12_suites": [
+        "configuration",
+        "complete",
+        "model_execution"
+      ]
+    },
+    "/license": {
+      "status": "implemented_and_locally_verified_for_user_testing",
+      "tested": [
+        "route_read_smoke"
+      ],
+      "source": "src/routes.tsx",
+      "historical_verification_topics": [
+        "full_workflow_and_permission_acceptance"
+      ],
+      "implemented_before_acceptance": [],
+      "source12_suites": [
+        "workflows"
+      ]
+    },
+    "*": {
+      "status": "implemented_and_locally_verified_for_user_testing",
+      "tested": [
+        "source_build_only"
+      ],
+      "source": "src/main.tsx",
+      "historical_verification_topics": [
+        "full_workflow_and_permission_acceptance"
+      ],
+      "implemented_before_acceptance": [],
+      "source12_suites": [
+        "complete"
+      ]
+    }
+  },
+  "scope_note": "All retained frontend pages and operation flows are implemented and locally verified for user testing against the final source12 candidate. Exact suite scopes, fixture limitations and genuine model paths are recorded in acceptance/frontend-source12-complete.json. External platform/hardware effects and arbitrary backend scenario combinations are not claimed complete.",
+  "evidence": [
+    "acceptance/frontend-source2-workflows.json",
+    "acceptance/frontend-source2-live-regression.json",
+    "acceptance/frontend-source2-routes.json",
+    "acceptance/frontend-source2-live-smoke.json",
+    "acceptance/frontend-source3-execution.json",
+    "acceptance/frontend-source3-runtime-source.json",
+    "acceptance/frontend-source3-preview-deployment.json",
+    "acceptance/frontend-source3-live-regression.json",
+    "acceptance/frontend-source3-live-smoke.json",
+    "acceptance/frontend-source4-configuration.json",
+    "acceptance/frontend-source4-runtime-source.json",
+    "acceptance/frontend-source4-live-regression.json",
+    "acceptance/frontend-source4-live-smoke.json",
+    "acceptance/frontend-source4-coexistence.json",
+    "acceptance/frontend-source5-projects.json",
+    "acceptance/frontend-source5-runtime-source.json",
+    "acceptance/frontend-source5-runtime-deployment.json",
+    "acceptance/frontend-source5-preview-deployment.json",
+    "acceptance/frontend-source5-live-regression.json",
+    "acceptance/frontend-source5-live-smoke.json",
+    "acceptance/frontend-source5-coexistence.json",
+    "acceptance/frontend-source6-reports.json",
+    "acceptance/frontend-source6-runtime-source.json",
+    "acceptance/frontend-source6-runtime-deployment.json",
+    "acceptance/frontend-source6-preview-deployment.json",
+    "acceptance/frontend-source6-live-regression.json",
+    "acceptance/frontend-source6-live-smoke.json",
+    "acceptance/frontend-source6-coexistence.json",
+    "acceptance/frontend-source7-vulnerabilities.json",
+    "acceptance/frontend-source7-runtime-source.json",
+    "acceptance/frontend-source7-runtime-deployment.json",
+    "acceptance/frontend-source7-preview-deployment.json",
+    "acceptance/frontend-source7-live-regression.json",
+    "acceptance/frontend-source7-live-smoke.json",
+    "acceptance/frontend-source7-coexistence.json",
+    "acceptance/frontend-source7-retest-result.json",
+    "acceptance/frontend-source8-supply.json",
+    "acceptance/frontend-source8-runtime-source.json",
+    "acceptance/frontend-source8-preview-deployment.json",
+    "acceptance/frontend-source8-runtime-deployment.json",
+    "acceptance/frontend-source8-live-regression.json",
+    "acceptance/frontend-source8-live-smoke.json",
+    "acceptance/frontend-source8-coexistence.json",
+    "acceptance/frontend-source8-retest-result.json",
+    "acceptance/frontend-source8-supply-execution.json",
+    "acceptance/frontend-source9-entry-audit.json",
+    "acceptance/frontend-source9-batch.json",
+    "acceptance/frontend-source9-runtime-source.json",
+    "acceptance/frontend-source9-runtime-deployment.json",
+    "acceptance/frontend-source9-preview-deployment.json",
+    "acceptance/frontend-source9-live-regression.json",
+    "acceptance/frontend-source9-live-smoke.json",
+    "acceptance/frontend-source9-coexistence.json",
+    "acceptance/frontend-source9-retest-result.json",
+    "acceptance/frontend-source10-agent.json",
+    "acceptance/frontend-source10-runtime-source.json",
+    "acceptance/frontend-source10-runtime-deployment.json",
+    "acceptance/frontend-source10-preview-deployment.json",
+    "acceptance/frontend-source10-live-regression.json",
+    "acceptance/frontend-source10-live-smoke.json",
+    "acceptance/frontend-source10-coexistence.json",
+    "acceptance/frontend-source10-retest-result.json",
+    "acceptance/frontend-source11-validation.json",
+    "acceptance/frontend-source11-runtime-source.json",
+    "acceptance/frontend-source12-complete.json",
+    "acceptance/frontend-source12-runtime-source.json",
+    "acceptance/frontend-source12-runtime-deployment.json",
+    "acceptance/frontend-source12-live-regression.json",
+    "acceptance/frontend-source12-live-smoke.json",
+    "acceptance/frontend-source12-main-live-smoke.json",
+    "acceptance/frontend-source12-coexistence.json",
+    "acceptance/frontend-source13-usability.json",
+    "acceptance/frontend-source13-ui-audit.json",
+    "acceptance/frontend-source13-main-live.json",
+    "acceptance/frontend-source13-preview-live.json",
+    "acceptance/frontend-source13-runtime-deployment.json",
+    "acceptance/frontend-source13-coexistence.json"
+  ],
+  "objective": "Complete all retained frontend functionality for user testing; do not generate an offline archive",
+  "full_delivery_checklist": "docs/前端完整交付清单.md",
+  "delivery_order": "Complete all retained pages and operation flows before further unified acceptance, per user instruction 2026-10-18",
+  "unified_acceptance_pending": false,
+  "implementation_pending_before_unified_acceptance": [],
+  "unified_acceptance_focus": [],
+  "candidate_provenance": "provenance/frontend-source13-candidate.json",
+  "completion_scope": "Retained frontend implementation and local acceptance, not all backend/external security effects",
+  "backend_external_effects_complete": false,
+  "user_acceptance": "pending",
+  "main_url": "http://127.0.0.1:18677/",
+  "accepted_current_candidate": "acceptance/frontend-source13-usability.json",
+  "user_test_guide": "docs/前端用户测试指南-20261018.md",
+  "external_prerequisites": [
+    "SSO identity service",
+    "notification endpoints and credentials",
+    "authorized external targets",
+    "mobile devices",
+    "cloud and repository accounts"
+  ],
+  "usability_audit": "acceptance/frontend-source13-ui-audit.json",
+  "usability_report": "docs/前端用户视角检查与修复-20261020.md",
+  "usability_regression": {
+    "suites": 8,
+    "checks": 349,
+    "model_effects_tested": false
+  }
+}

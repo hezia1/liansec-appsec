@@ -1,0 +1,36 @@
+name: Bug Report / 问题反馈
+description: 报告功能异常、部署故障或界面排版问题
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: 问题描述
+      description: 简明扼要地说明遇到的错误或异常表现
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      placeholder: |
+        1. 执行 ...
+        2. 打开页面 ...
+        3. 出现报错 ...
+    validations:
+      required: true
+  - type: textarea
+    id: env
+    attributes:
+      label: 运行环境
+      placeholder: |
+        - 操作系统：Linux / Windows WSL2 / macOS
+        - Docker 版本：
+        - 构建选项：INCLUDE_MULTI_JDK / PENTEST_TOOLS
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志或截图（请脱敏，勿贴出密钥或真实业务地址）
+      render: text

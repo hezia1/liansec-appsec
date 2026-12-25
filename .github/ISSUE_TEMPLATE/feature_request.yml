@@ -1,0 +1,18 @@
+name: Feature Request / 功能建议
+description: 提出新能力、扫描器集成或交互优化建议
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 使用场景与需求背景
+      description: 希望解决什么安全审计或运维痛点？
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 建议方案
+      description: 预期的交互方式、配置项或输出格式
+    validations:
+      required: true

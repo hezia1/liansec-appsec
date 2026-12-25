@@ -1,0 +1,41 @@
+# Environment & secrets
+.env
+*.env
+!*.env.example
+*.pem
+*.key
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Frontend / Node
+node_modules/
+app/frontend/dist/
+app/frontend/dist-next/
+*.tsbuildinfo
+
+# Runtime, archives & local artifacts
+.runtime/
+release/
+backups/
+output/
+test-results/
+*.db
+*.sqlite
+*.sqlite3
+*.dump
+*.tar
+*.tar.gz
+*.zip
+!engines/pentest/upstream/**
+*.log
+
+# OS
+.DS_Store
+Thumbs.db

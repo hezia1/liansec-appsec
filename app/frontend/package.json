@@ -1,0 +1,14 @@
+{
+  "name": "liansec-local-frontend",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "node node_modules/vite/bin/vite.js --host 127.0.0.1 --port 18678 --strictPort",
+    "typecheck": "node node_modules/typescript/bin/tsc --noEmit",
+    "build": "npm run typecheck && node node_modules/vite/bin/vite.js build",
+    "preview": "node node_modules/vite/bin/vite.js preview --host 127.0.0.1 --port 18678 --strictPort"
+  },
+  "dependencies": {"react": "19.2.7", "react-dom": "19.2.7"},
+  "devDependencies": {"@types/react": "19.2.17", "@types/react-dom": "19.2.3", "typescript": "5.9.3", "vite": "7.3.6", "playwright-core": "1.54.0"}
+}

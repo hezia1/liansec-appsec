@@ -1,0 +1,97 @@
+/* Main-site surfaces follow the native workspace palette and dimensions. */
+:root {
+    color-scheme: light;
+    --canvas:#f8f9fa; --surface:#fff; --subtle:#f1f3f5; --ink:#1a1a1a;
+    --muted:#626d78; --border:#e2e6eb; --accent:#0066ff; --action:#005ddd;
+    --accent-soft:#eaf2ff; --hover:#0052cc; --rail-end:#f5f7fa;
+    --card-shadow:0 2px 8px rgb(15 23 42 / 4%);
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",Arial,sans-serif;
+}
+:root[data-theme="dark"] {
+    color-scheme:dark;
+    --canvas:#0b1120; --surface:#111827; --subtle:#1f2937; --ink:#e5e7eb;
+    --muted:#abb6c7; --border:#354154; --accent:#78b5ff; --action:#245fc0;
+    --accent-soft:#192f50; --hover:#2158b1; --rail-end:#0b1120;
+    --card-shadow:0 2px 8px rgb(0 0 0 / 12%);
+}
+body,.workspace.workspace-modern {background:var(--canvas);color:var(--ink)}
+.workspace.workspace-modern {
+    --accent:inherit; --accent-soft:inherit; --muted:inherit;
+    --sidebar-width:224px; --bar-height:60px;
+}
+.workspace-modern .topbar {
+    position:fixed;inset:0 0 auto;height:var(--bar-height);z-index:32;padding:0 24px;
+    border-bottom:1px solid var(--border);background:linear-gradient(120deg,var(--surface),var(--canvas));
+    box-shadow:var(--card-shadow)
+}
+.workspace-modern .topbar-location {gap:14px}
+.wordmark b {font-weight:650;color:var(--accent)}
+.workspace-modern .topbar .wordmark {padding:0;color:var(--ink);font-size:19px;letter-spacing:-.04em}
+.wordmark .brand-mark {background:linear-gradient(140deg,#0066ff,#7843d7);color:white;box-shadow:none;border-radius:10px}
+.workspace-modern .location-label {border-left:1px solid var(--border);padding-left:15px;color:var(--muted)}
+.workspace-modern .sidebar {top:var(--bar-height);width:var(--sidebar-width);background:linear-gradient(var(--canvas),var(--rail-end));border-right:1px solid var(--border);padding:14px 10px!important}
+.workspace-modern .sidebar nav {margin-top:0}
+.workspace-modern .sidebar-label {color:var(--muted);font-size:12px;letter-spacing:0;margin:14px 12px 8px}
+.workspace-modern .sidebar nav a {border-left:3px solid transparent;color:var(--ink);min-height:40px;border-radius:8px}
+.workspace-modern .sidebar nav a:hover {background:var(--accent-soft)}
+.workspace-modern .sidebar nav a.active {background:linear-gradient(90deg,var(--accent-soft),transparent);border-left-color:var(--accent);color:var(--accent)}
+.workspace-modern .main-area {padding-top:var(--bar-height)}
+.workspace-modern .content {padding:24px;max-width:1560px}
+.workspace-modern .page-heading h1 {font-size:22px;letter-spacing:-.02em;color:var(--ink)}
+.workspace-modern :is(.panel,.overview-strip,.project-rows,.tools-section .workspace-list),dialog {
+    border:1px solid var(--border);border-radius:16px;background:var(--surface);box-shadow:var(--card-shadow);color:var(--ink)
+}
+button,.button {border-radius:10px}
+button:not([class]),button.full,.button:not(.secondary) {background:var(--action);color:white}
+button:not([class]):hover,button.full:hover {background:var(--hover)}
+.tabs button:not([class]),.tabs button.selected {background:transparent;color:var(--muted)}
+.workspace-modern .tabs button.selected {color:var(--accent);border-color:var(--accent);background:var(--accent-soft)}
+.secondary,.icon-button,.text-button {color:var(--muted)}
+.secondary {background:var(--surface);border-color:var(--border)}
+.secondary:hover,.text-button:hover,.icon-button:hover {background:var(--accent-soft);color:var(--accent)}
+input:not([type=checkbox]):not([type=radio]):not([type=range]),select,textarea {
+    color:var(--ink);background-color:var(--surface);border-color:var(--border);border-radius:10px
+}
+:focus-visible {outline-color:var(--accent)}
+.workspace-modern .theme-choice {width:auto;min-height:32px;padding:4px 8px;font-size:12px}
+.workspace-modern .avatar,.workspace-modern .tool-icon {color:var(--accent);background:var(--accent-soft)}
+.workspace-modern .workspace-list li>a:hover,.workspace-modern .project-row:hover {background:var(--accent-soft)}
+.workspace-modern th {background:var(--subtle);color:var(--muted)}
+.workspace-modern td,.workspace-modern th,.workspace-list li+li {border-color:var(--border)}
+.workspace-modern .desktop-menu {display:inline-flex}
+/* The signed-out page uses the original split layout in style.css. */
+.login-page {
+    color-scheme:light; color:#223047; --ink:#223047; --muted:#637086; --surface:#fff;
+    --accent:#5754cf; --action:#5754cf; --hover:#4845b6; --border:#d8dfe9;
+    font-family:"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+}
+.login-page .brand-mark {background:var(--accent);box-shadow:0 3px 9px #5754cf1a}
+.login-page input:not([type=checkbox]):not([type=radio]):not([type=range]),
+.login-page button {border-radius:8px}
+.login-page button.secondary {background:white;color:#344257}
+dialog::backdrop {background:rgb(15 23 42 / 42%);backdrop-filter:none}
+@media(min-width:701px){.workspace.workspace-modern.nav-collapsed{--sidebar-width:64px}.nav-collapsed .sidebar .nav-title,.nav-collapsed .sidebar-label{display:none}.nav-collapsed .sidebar nav a{padding-inline:6px;justify-content:center}}
+@media(max-width:700px){
+    .workspace-modern .topbar {padding:0 12px}
+    .workspace-modern .desktop-menu,.workspace-modern .topbar .location-label {display:none}
+    .workspace-modern .topbar-location,.workspace-modern .account{gap:6px}
+    .workspace-modern .topbar .wordmark{font-size:16px}
+    .workspace-modern .sidebar{display:none!important}
+    .workspace-modern.menu-open .sidebar{display:flex!important;position:fixed;inset:0 auto 0 0;width:min(260px,82vw);z-index:50}
+    .workspace-modern.menu-open .sidebar nav,.workspace-modern.menu-open .sidebar .nav-group{display:block}
+    .workspace-modern.menu-open .sidebar .nav-icon{display:inline-flex}
+    .workspace-modern.menu-open .sidebar .nav-title{display:inline}
+    .workspace-modern .content{padding:18px 14px}
+    .workspace-modern .account>span:not(.avatar){display:none}
+}
+[data-theme="dark"] :is(.workspace,.login-form,dialog) :is(h1,h2,h3,h4,strong,dt,dd,label,td,.tool-text strong,.account,.project-row,.location-label){color:var(--ink)}
+[data-theme="dark"] :is(.panel-title,.panel-toolbar,.filter-bar,.pagination,.tabs,.table-wrap,.tools-section,.overview-strip>div,.workspace-list li,.object-detail,.detail-field,dialog>header){border-color:var(--border)}
+[data-theme="dark"] :is(.workspace,.login-page,dialog) :is(.project-card,.project-card-content,.project-row,.finding-row,.tool-directory,.dialog-actions,.sticky-actions,.request-form,.filter-bar,.pagination,.settings-section,.scan-types label,.setting-row,.session,.message,table,tbody,td,details){background-color:var(--surface);color:var(--ink)}
+[data-theme="dark"] :is(.workspace,dialog) :is(.tag,.tool-icon,.icon-button,.avatar,.finding-row:hover,.pagination button,.project-row:hover){background:var(--subtle);color:var(--ink)}
+[data-theme="dark"] :is(.subtitle,.breadcrumb,.muted,small,.account small){color:var(--muted)}
+
+.public-report {color:var(--ink);background:var(--canvas)}
+.public-report .panel,.scan-task-navigation {background:var(--surface);border-color:var(--border);border-radius:16px}
+[data-theme="dark"] .scan-task-navigation {background:var(--surface);border-color:var(--border)}
+[data-theme="dark"] .workspace-modern .workspace-list :is(a,.finding-row):hover {background:var(--accent-soft)}
+[data-theme="dark"] .public-report :is(h1,h2,h3,dt,dd,label) {color:var(--ink)}

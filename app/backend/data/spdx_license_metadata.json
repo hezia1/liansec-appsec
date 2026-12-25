@@ -1,0 +1,152 @@
+{
+  "0BSD": {
+    "name": "BSD Zero Clause License",
+    "family": "Permissive",
+    "url": "https://spdx.org/licenses/0BSD.html",
+    "description": "A permissive BSD-family license with no attribution clause."
+  },
+  "AGPL-3.0": {
+    "name": "GNU Affero General Public License v3.0",
+    "family": "Strong Copyleft",
+    "url": "https://spdx.org/licenses/AGPL-3.0.html",
+    "description": "A strong network copyleft license."
+  },
+  "AGPL-3.0-only": {
+    "name": "GNU Affero General Public License v3.0 only",
+    "family": "Strong Copyleft",
+    "url": "https://spdx.org/licenses/AGPL-3.0-only.html",
+    "description": "A strong network copyleft license, version 3.0 only."
+  },
+  "AGPL-3.0-or-later": {
+    "name": "GNU Affero General Public License v3.0 or later",
+    "family": "Strong Copyleft",
+    "url": "https://spdx.org/licenses/AGPL-3.0-or-later.html",
+    "description": "A strong network copyleft license, version 3.0 or later."
+  },
+  "Apache-2.0": {
+    "name": "Apache License 2.0",
+    "family": "Permissive",
+    "url": "https://spdx.org/licenses/Apache-2.0.html",
+    "description": "A permissive license with patent and notice provisions."
+  },
+  "BSD-2-Clause": {
+    "name": "BSD 2-Clause Simplified License",
+    "family": "Permissive",
+    "url": "https://spdx.org/licenses/BSD-2-Clause.html",
+    "description": "A permissive two-clause BSD license."
+  },
+  "BSD-3-Clause": {
+    "name": "BSD 3-Clause New or Revised License",
+    "family": "Permissive",
+    "url": "https://spdx.org/licenses/BSD-3-Clause.html",
+    "description": "A permissive three-clause BSD license."
+  },
+  "EPL-1.0": {
+    "name": "Eclipse Public License 1.0",
+    "family": "Weak Copyleft",
+    "url": "https://spdx.org/licenses/EPL-1.0.html",
+    "description": "A weak copyleft license from the Eclipse Foundation."
+  },
+  "EPL-2.0": {
+    "name": "Eclipse Public License 2.0",
+    "family": "Weak Copyleft",
+    "url": "https://spdx.org/licenses/EPL-2.0.html",
+    "description": "A weak copyleft license from the Eclipse Foundation."
+  },
+  "GPL-2.0": {
+    "name": "GNU General Public License v2.0",
+    "family": "Strong Copyleft",
+    "url": "https://spdx.org/licenses/GPL-2.0.html",
+    "description": "A strong copyleft license, version 2.0."
+  },
+  "GPL-2.0-only": {
+    "name": "GNU General Public License v2.0 only",
+    "family": "Strong Copyleft",
+    "url": "https://spdx.org/licenses/GPL-2.0-only.html",
+    "description": "A strong copyleft license, version 2.0 only."
+  },
+  "GPL-2.0-or-later": {
+    "name": "GNU General Public License v2.0 or later",
+    "family": "Strong Copyleft",
+    "url": "https://spdx.org/licenses/GPL-2.0-or-later.html",
+    "description": "A strong copyleft license, version 2.0 or later."
+  },
+  "GPL-3.0": {
+    "name": "GNU General Public License v3.0",
+    "family": "Strong Copyleft",
+    "url": "https://spdx.org/licenses/GPL-3.0.html",
+    "description": "A strong copyleft license, version 3.0."
+  },
+  "GPL-3.0-only": {
+    "name": "GNU General Public License v3.0 only",
+    "family": "Strong Copyleft",
+    "url": "https://spdx.org/licenses/GPL-3.0-only.html",
+    "description": "A strong copyleft license, version 3.0 only."
+  },
+  "GPL-3.0-or-later": {
+    "name": "GNU General Public License v3.0 or later",
+    "family": "Strong Copyleft",
+    "url": "https://spdx.org/licenses/GPL-3.0-or-later.html",
+    "description": "A strong copyleft license, version 3.0 or later."
+  },
+  "ISC": {
+    "name": "ISC License",
+    "family": "Permissive",
+    "url": "https://spdx.org/licenses/ISC.html",
+    "description": "A concise permissive license."
+  },
+  "LGPL-2.1": {
+    "name": "GNU Lesser General Public License v2.1",
+    "family": "Weak Copyleft",
+    "url": "https://spdx.org/licenses/LGPL-2.1.html",
+    "description": "A weak copyleft library license, version 2.1."
+  },
+  "LGPL-2.1-only": {
+    "name": "GNU Lesser General Public License v2.1 only",
+    "family": "Weak Copyleft",
+    "url": "https://spdx.org/licenses/LGPL-2.1-only.html",
+    "description": "A weak copyleft library license, version 2.1 only."
+  },
+  "LGPL-2.1-or-later": {
+    "name": "GNU Lesser General Public License v2.1 or later",
+    "family": "Weak Copyleft",
+    "url": "https://spdx.org/licenses/LGPL-2.1-or-later.html",
+    "description": "A weak copyleft library license, version 2.1 or later."
+  },
+  "LGPL-3.0": {
+    "name": "GNU Lesser General Public License v3.0",
+    "family": "Weak Copyleft",
+    "url": "https://spdx.org/licenses/LGPL-3.0.html",
+    "description": "A weak copyleft library license, version 3.0."
+  },
+  "LGPL-3.0-only": {
+    "name": "GNU Lesser General Public License v3.0 only",
+    "family": "Weak Copyleft",
+    "url": "https://spdx.org/licenses/LGPL-3.0-only.html",
+    "description": "A weak copyleft library license, version 3.0 only."
+  },
+  "LGPL-3.0-or-later": {
+    "name": "GNU Lesser General Public License v3.0 or later",
+    "family": "Weak Copyleft",
+    "url": "https://spdx.org/licenses/LGPL-3.0-or-later.html",
+    "description": "A weak copyleft library license, version 3.0 or later."
+  },
+  "MIT": {
+    "name": "MIT License",
+    "family": "Permissive",
+    "url": "https://spdx.org/licenses/MIT.html",
+    "description": "A short permissive license requiring preservation of notices."
+  },
+  "MPL-2.0": {
+    "name": "Mozilla Public License 2.0",
+    "family": "Weak Copyleft",
+    "url": "https://spdx.org/licenses/MPL-2.0.html",
+    "description": "A file-level weak copyleft license."
+  },
+  "Unlicense": {
+    "name": "The Unlicense",
+    "family": "Permissive",
+    "url": "https://spdx.org/licenses/Unlicense.html",
+    "description": "A public-domain-equivalent permissive license."
+  }
+}

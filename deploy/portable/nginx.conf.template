@@ -1,0 +1,188 @@
+map $http_host $liansec_entry_cache_port {
+    default 80;
+    ~:([0-9]+)$ $1;
+}
+
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      '';
+}
+
+map $upstream_http_content_type $liansec_native_cache_control {
+    default "";
+    ~^text/html "no-store, must-revalidate";
+    ~^(application|text)/javascript "no-cache, must-revalidate";
+}
+
+# Main platform portal (published on LIANSEC_PORT, default 18677)
+server {
+    listen 80;
+    server_name _;
+    root /usr/share/nginx/html;
+    client_max_body_size 200m;
+
+    gzip on;
+    gzip_vary on;
+    gzip_min_length 1024;
+    gzip_types text/plain text/css application/json application/javascript text/xml application/xml image/svg+xml;
+
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header Referrer-Policy "same-origin" always;
+    add_header X-Frame-Options "SAMEORIGIN" always;
+
+    # Never serve source maps publicly in production.
+    location ~* \.map$ {
+        return 404;
+    }
+
+    resolver 127.0.0.11 valid=5s ipv6=off;
+    resolver_timeout 3s;
+    set $backend_origin http://backend:8000;
+    set $pentest_origin http://pentest:8080;
+
+    location = /pentest-workspace { return 302 /pentest-workspace/; }
+    location /pentest-workspace/ {
+        rewrite ^/pentest-workspace/(.*)$ /$1 break;
+        proxy_pass $pentest_origin;
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        proxy_buffering off;
+        proxy_read_timeout 3600s;
+        proxy_set_header Accept-Encoding "";
+        add_header Cache-Control $liansec_native_cache_control always;
+        sub_filter 'vulnerability-download.js?v=20261030-2' 'vulnerability-download.js?v=20261118-reports-1';
+        sub_filter_once on;
+    }
+
+    # Retired dynamic verification endpoints.
+    location = /go-dynamic { return 404; }
+    location /go-dynamic/ { return 404; }
+    location = /api/go-validations {
+        if ($request_method != GET) { return 404; }
+        default_type application/json;
+        add_header Cache-Control "no-store" always;
+        return 404 '{"detail":"旧入口已停用。关闭此标签页后重新打开砺安，即可进入渗透测试。"}';
+    }
+
+    location /api/ {
+        proxy_pass $backend_origin;
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_buffering off;
+        proxy_read_timeout 300s;
+    }
+
+    location = /health {
+        proxy_pass $backend_origin;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+    # Restrict Prometheus metrics to loopback / private container networks.
+    location = /metrics {
+        allow 127.0.0.1;
+        allow ::1;
+        allow 10.0.0.0/8;
+        allow 172.16.0.0/12;
+        allow 192.168.0.0/16;
+        deny all;
+        proxy_pass $backend_origin;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+    location /webhook/ {
+        proxy_pass $backend_origin;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+    location ~ ^/vuln-tests/?$ {
+        absolute_redirect off;
+        add_header Cache-Control "no-store" always;
+        return 302 /pentest;
+    }
+
+    location = /index.html {
+        add_header Cache-Control "no-store, must-revalidate" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header Referrer-Policy "same-origin" always;
+        add_header X-Frame-Options "SAMEORIGIN" always;
+    }
+
+    location ^~ /assets/ {
+        try_files $uri =404;
+        add_header Cache-Control "public, max-age=31536000, immutable";
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header Referrer-Policy "same-origin" always;
+    }
+
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+}
+
+# Full-page CyberStrikeAI native pentest workspace (published on LIANSEC_PENTEST_PORT, default 18681)
+server {
+    listen 8081;
+    server_name _;
+    root /usr/share/nginx/html;
+    client_max_body_size 200m;
+
+    gzip on;
+    gzip_vary on;
+    gzip_min_length 1024;
+    gzip_types text/plain text/css application/json application/javascript text/xml application/xml image/svg+xml;
+
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header Referrer-Policy "same-origin" always;
+
+    resolver 127.0.0.11 valid=5s ipv6=off;
+    resolver_timeout 3s;
+    set $native_origin http://pentest:8080;
+    set $platform_origin http://backend:8000;
+
+    location = /login {
+        return 302 $scheme://$host:${LIANSEC_PORT}/login?pentest_logout=1;
+    }
+    location = /liansec-studio.css { try_files $uri =404; }
+    location = /liansec-navigation.js { try_files $uri =404; }
+    location = /api/pentest/session {
+        proxy_pass $platform_origin;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+    location / {
+        rewrite ^/pentest-workspace/(.*)$ /$1 break;
+        proxy_pass $native_origin;
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        proxy_set_header Accept-Encoding "";
+        proxy_buffering off;
+        proxy_read_timeout 3600s;
+        add_header Cache-Control $liansec_native_cache_control always;
+        sub_filter 'vulnerability-download.js?v=20261030-2' 'vulnerability-download.js?v=20261118-reports-1';
+        sub_filter 'data-i18n="vulnerabilityPage.statReports">上报记录<' 'data-i18n="vulnerabilityPage.statReports">总漏洞数<';
+        sub_filter '</head>' '<link rel="stylesheet" href="/liansec-studio.css?v=20261225"></head>';
+        sub_filter '</body>' '<script src="/liansec-navigation.js?v=20261225" data-main-port="${LIANSEC_PORT}"></script></body>';
+        sub_filter_once on;
+    }
+}

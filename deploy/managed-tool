@@ -1,0 +1,6 @@
+#!/usr/local/bin/python
+import sys
+from pathlib import Path
+sys.path.insert(0, '/opt/liansec-updater')
+from tool_updates import launch
+sys.exit(launch(Path(sys.argv[0]).name, sys.argv[1:]))

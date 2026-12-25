@@ -1,0 +1,115 @@
+name: CI & Portable AMD64 Images
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+  workflow_dispatch:
+    inputs:
+      pentest_tools:
+        description: "Pentest runtime toolset (core or kali)"
+        default: "core"
+        type: choice
+        options: ["core", "kali"]
+      include_multi_jdk:
+        description: "Include Temurin JDK 11 & 17 in worker image"
+        default: false
+        type: boolean
+      push_images:
+        description: "Push images to GitHub Container Registry (ghcr.io)"
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  frontend-check:
+    name: Frontend Typecheck & Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: app/frontend/package-lock.json
+
+      - name: Install dependencies and build
+        working-directory: app/frontend
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+
+  compose-validate:
+    name: Validate Compose & Env Scripts
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify init-env and docker compose config
+        run: |
+          python3 scripts/init-env.py --output .env.ci
+          docker compose --env-file .env.ci config -q
+          rm -f .env.ci
+
+  build-images:
+    name: Build AMD64 Images (${{ matrix.name }})
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: frontend
+            dockerfile: deploy/portable/Dockerfile.frontend
+          - name: backend
+            dockerfile: deploy/portable/Dockerfile.backend
+          - name: worker
+            dockerfile: deploy/portable/Dockerfile.worker
+          - name: sandbox-base
+            dockerfile: deploy/portable/Dockerfile.sandbox-base
+          - name: pentest
+            dockerfile: deploy/portable/Dockerfile.pentest
+          - name: updater
+            dockerfile: deploy/portable/Dockerfile.updater
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        if: ${{ inputs.push_images == true }}
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Lowercase repository owner
+        id: meta
+        run: echo "repo=$(echo '${{ github.repository }}' | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
+
+      - name: Build ${{ matrix.name }} image (linux/amd64)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/amd64
+          push: ${{ inputs.push_images == true }}
+          tags: |
+            ghcr.io/${{ steps.meta.outputs.repo }}-${{ matrix.name }}:${{ github.ref_name }}
+            ghcr.io/${{ steps.meta.outputs.repo }}-${{ matrix.name }}:${{ github.sha }}
+          build-args: |
+            INCLUDE_MULTI_JDK=${{ inputs.include_multi_jdk }}
+            PENTEST_TOOLS=${{ inputs.pentest_tools }}
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.name }}

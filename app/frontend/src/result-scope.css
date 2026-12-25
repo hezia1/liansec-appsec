@@ -1,0 +1,12 @@
+.scope-summary { padding: 12px 0; }
+.scope-summary .actions { display:flex; flex-wrap:wrap; gap:8px; }
+.scope-summary button[aria-pressed="true"] { background:#11685f; color:white; border-color:#11685f; }
+.scope-summary strong { margin-inline-start:6px; font-variant-numeric:tabular-nums; }
+.scope-summary p { margin:10px 0 0; line-height:1.6; }
+.scope-label { color:#11685f; }
+
+.repeat-history .history-runs,.repeat-history .history-line { display:flex; flex-wrap:wrap; align-items:center; gap:6px 18px; }
+.repeat-history .history-runs { margin-block:12px; }
+.repeat-history li { display:block; padding-block:14px; border-top:1px solid color-mix(in srgb,currentColor 12%,transparent); }
+.repeat-history li p { margin-block:6px; overflow-wrap:anywhere; }
+.repeat-history .history-line { font-size:.9rem; }

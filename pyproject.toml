@@ -1,0 +1,5 @@
+[tool.pytest.ini_options]
+pythonpath = ["app"]
+testpaths = ["tests"]
+python_files = ["test_*.py", "portable_and_hardening.py", "local_services.py"]
+addopts = "-q"
