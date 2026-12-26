@@ -32,10 +32,20 @@ _CODE_SUFFIXES = {
     ".go", ".rs", ".php", ".cs", ".rb", ".scala",
 }
 _CONFIG_SUFFIXES = {".yml", ".yaml", ".properties", ".toml", ".ini", ".xml", ".json", ".conf"}
+_DEPENDENCY_MANIFEST_NAMES = {
+    "pom.xml", "package.json", "package-lock.json", "yarn.lock", "pnpm-lock.yaml",
+    "requirements.txt", "pyproject.toml", "poetry.lock", "pipfile.lock", "go.mod", "go.sum",
+    "cargo.toml", "cargo.lock", "composer.json", "composer.lock", "gemfile.lock",
+}
+_SECURITY_CONFIG_FILE_HINTS = (
+    "security", "filter", "interceptor", "advice", "exception", "swagger", "knife4j",
+    "cors", "csrf", "shiro", "application", "bootstrap", "webconfig", "resourcesconfig",
+)
+
 _CONFIG_NAME_HINTS = (
     "security", "auth", "shiro", "cors", "csrf", "filter", "interceptor",
     "middleware", "application", "settings", "config", "webconfig", "gateway",
-    "router", "routes", "server", "app", "main", "program", "startup",
+    "router", "routes", "server", "app", "main", "program", "startup", "exception", "advice",
 )
 
 # (label, compiled_regex)
@@ -58,6 +68,7 @@ _FILTER_SANITIZER_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("CORS 跨域策略配置", re.compile(r"\b(?:CORSMiddleware|CorsRegistry|CorsConfiguration|Access-Control-Allow-Origin|cors\s*\()")),
     ("全局租户/数据范围拦截器", re.compile(r"\b(?:TenantLineInnerInterceptor|DataScope|DataPermission|tenant_id|tenantId)\b")),
     ("速率限制中间件", re.compile(r"\b(?:RateLimiter|SlowApi|express-rate-limit|throttle_classes|RateLimit)\b")),
+    ("全局异常处理器 (@RestControllerAdvice/@ControllerAdvice/@ExceptionHandler)", re.compile(r"@(?:RestControllerAdvice|ControllerAdvice|ExceptionHandler)\b")),
 )
 
 _PARSER_SERIALIZATION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -74,7 +85,8 @@ _PARSER_SERIALIZATION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 _CONFIG_FLAG_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("Spring Actuator 暴露端点", re.compile(r"management\.endpoints\.web\.exposure\.include\s*[:=]\s*['\"]?\*|exposure:\s*\n?\s*include:\s*['\"]?\*", re.I)),
     ("H2 Web 控制台开启", re.compile(r"spring\.h2\.console\.enabled\s*[:=]\s*true|h2:\s*\n\s*console:\s*\n\s*enabled:\s*true", re.I)),
-    ("Swagger / OpenAPI 文档配置", re.compile(r"\b(?:swagger-ui|springdoc|@EnableSwagger2|springfox|openapi_url)\b", re.I)),
+    ("Swagger / Knife4j / OpenAPI 文档配置", re.compile(r"\b(?:swagger-ui|springdoc|@EnableSwagger2|springfox|openapi_url|knife4j)\b|production\s*:\s*false", re.I)),
+    ("XSS 过滤器路径范围配置 (xss.urlPatterns)", re.compile(r"\burlPatterns\s*[:=]|xss\s*:\s*\n", re.I)),
     ("调试模式开启 (DEBUG=True)", re.compile(r"^\s*DEBUG\s*[:=]\s*(?:True|true|1)\b", re.M)),
     ("宽泛 CORS 允许通配符 (*)", re.compile(r"(?:allow_origins|allowedOrigins|allowedOriginPatterns|Access-Control-Allow-Origin)\s*[:=]\s*\[?\s*['\"]\*['\"]", re.I)),
     ("关闭 SSL/TLS 证书校验线索", re.compile(r"\bverify\s*=\s*False\b|InsecureSkipVerify\s*:\s*true|rejectUnauthorized\s*:\s*false|TrustAllCerts")),
@@ -118,7 +130,7 @@ def _infer_exposure_surface(entries_report: dict[str, Any] | None, auth_hits: di
             ws_count += 1
         elif any(tok in basis for tok in ("kafka", "rabbit", "消息")):
             msg_count += 1
-        elif any(tok in basis for tok in ("环境配置", "配置注入", "process.env")):
+        elif any(tok in basis for tok in ("环境配置", "配置注入", "process.env", "生产/安全配置项", "全局异常处理器", "全局鉴权配置")):
             config_read_count += 1
         else:
             http_count += 1
@@ -232,22 +244,36 @@ def build_architecture_profile(
 
             files_scanned += 1
             lower_rel = rel.lower()
+            lower_name = path.name.lower()
+            is_dep_manifest = lower_name in _DEPENDENCY_MANIFEST_NAMES
             is_config_candidate = (
-                suffix in _CONFIG_SUFFIXES
-                or is_env_example
-                or any(tok in lower_rel for tok in _CONFIG_NAME_HINTS)
+                not is_dep_manifest
+                and (
+                    suffix in _CONFIG_SUFFIXES
+                    or is_env_example
+                    or any(tok in lower_rel for tok in _CONFIG_NAME_HINTS)
+                )
+            )
+            is_true_sec_file = (
+                not is_dep_manifest
+                and (
+                    suffix in {".yml", ".yaml", ".properties", ".toml", ".ini", ".conf"}
+                    or any(tok in lower_name for tok in _SECURITY_CONFIG_FILE_HINTS)
+                )
             )
 
             matched_security_file = False
             for label, pat in _AUTH_PATTERNS:
                 if pat.search(text):
                     _record(auth_hits, label, rel)
-                    matched_security_file = True
+                    if is_true_sec_file:
+                        matched_security_file = True
 
             for label, pat in _FILTER_SANITIZER_PATTERNS:
                 if pat.search(text):
                     _record(filter_hits, label, rel)
-                    matched_security_file = True
+                    if is_true_sec_file:
+                        matched_security_file = True
 
             for label, pat in _PARSER_SERIALIZATION_PATTERNS:
                 if pat.search(text):
@@ -257,7 +283,8 @@ def build_architecture_profile(
                 for label, pat in _CONFIG_FLAG_PATTERNS:
                     if pat.search(text):
                         _record(flag_hits, label, rel)
-                        matched_security_file = True
+                        if is_true_sec_file:
+                            matched_security_file = True
 
             if matched_security_file and len(security_files) < MAX_CONFIG_FILES and rel not in security_files:
                 security_files.append(rel)

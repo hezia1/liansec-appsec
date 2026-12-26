@@ -25,7 +25,15 @@ JAVA_INPUTS = {
     "javax.websocket.OnMessage": "WebSocket 消息",
     "jakarta.websocket.server.ServerEndpoint": "WebSocket 端点",
     "javax.websocket.server.ServerEndpoint": "WebSocket 端点",
+    "org.springframework.web.bind.annotation.RestControllerAdvice": "全局异常处理器",
+    "org.springframework.web.bind.annotation.ControllerAdvice": "全局异常处理器",
+    "org.springframework.security.config.annotation.web.configuration.EnableWebSecurity": "Spring Security 全局鉴权配置",
 }
+_CONFIG_ENTRY_NAMES = re.compile(r"^(?:application(?:-[\w.-]+)?|bootstrap(?:-[\w.-]+)?)\.(?:ya?ml|properties)$", re.I)
+_CONFIG_SECURITY_LINE_RE = re.compile(
+    r"(?:knife4j|swagger|urlPatterns|druid|actuator|permitAll|production\s*:\s*false)",
+    re.I,
+)
 ANNOTATION = re.compile(r"@([a-zA-Z_$][\w$]*(?:\.[a-zA-Z_$][\w$]*)*)")
 IMPORT = re.compile(r"\bimport\s+([\w.]+(?:\*)?)\s*;")
 
@@ -132,7 +140,8 @@ def collect_entries(directory, scope=None):
             rel = path.relative_to(root).as_posix()
             if selected is not None and rel not in selected:
                 continue
-            if path.suffix not in {".java", ".py", ".js", ".ts", ".mjs", ".cjs"}:
+            is_sec_config = bool(_CONFIG_ENTRY_NAMES.match(name))
+            if path.suffix not in {".java", ".py", ".js", ".ts", ".mjs", ".cjs"} and not is_sec_config:
                 continue
             try:
                 if path.is_symlink() or not path.is_file():
@@ -147,12 +156,22 @@ def collect_entries(directory, scope=None):
                     continue
                 report["files_read"] += 1
                 source = data.decode("utf-8-sig")
-                locations = set(declarations(path, source))
-                if path.suffix in {".js", ".ts", ".mjs", ".cjs"}:
-                    try:
-                        locations.update(node_inputs(path, source))
-                    except (ImportError, ValueError, RuntimeError):
-                        report["skipped"] += 1
+                if is_sec_config:
+                    locations = set()
+                    for ln, line_text in enumerate(source.splitlines(), 1):
+                        if _CONFIG_SECURITY_LINE_RE.search(line_text):
+                            locations.add((ln, "生产/安全配置项 · " + name))
+                            if len(locations) >= 4:
+                                break
+                    if not locations:
+                        continue
+                else:
+                    locations = set(declarations(path, source))
+                    if path.suffix in {".js", ".ts", ".mjs", ".cjs"}:
+                        try:
+                            locations.update(node_inputs(path, source))
+                        except (ImportError, ValueError, RuntimeError):
+                            report["skipped"] += 1
                 group = _entry_group(Path(rel))
                 counts[group] += len(locations)
                 remaining = ENTRY_LIMIT - len(candidates[group])

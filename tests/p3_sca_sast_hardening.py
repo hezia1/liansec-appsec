@@ -1,10 +1,12 @@
-"""Unit tests for P3 fixes driven by sto_test (#27 SCA / #28 SAST) review:
-1. NVD CPE version-range false-positive guard (CVE-2026-32990 9.0.102 vs 9.0.113-9.0.115)
+"""Unit tests for P3 SCA & SAST hardening:
+1. NVD CPE version-range false-positive guard (numeric tuple check against advisory prose)
 2. Cross-source & Maven component-family CVE deduplication (GHSA preference + dual ratings)
-3. Exact Java artifact prefix matching (no org.apache.commons umbrella bleed) & platform/arch guardrail
+3. Exact Java artifact prefix matching (no umbrella groupId bleed) & applicability guardrail
+   (Windows installer, DevTools, WebFlux under MVC, WebSocket with 0 endpoints, disabled Tomcat features)
 4. MyBatis XML <select id> block slicing & Java entity field <-> getter/setter pairing
 5. Cross-finding same-file root-cause merge (overlapping config hardcoded secrets)
 6. Single-item independent_review automatic timeout retry
+7. Phase 0 profile non-crowding & global security/exception/config entry discovery
 """
 
 from __future__ import annotations
@@ -25,16 +27,19 @@ from backend.services.autonomous_audit import merge_overlapping_findings  # noqa
 from backend.services.grype_intel import (  # noqa: E402
     detect_inapplicable_context,
     enforce_zero_fn_guardrail,
+    is_core_runtime_package,
     is_nvd_advisory_version_false_positive,
 )
 from backend.services.java_source_evidence import (  # noqa: E402
     _collect_java_static_imports,
     _java_package_prefixes,
 )
+from backend.services.sast_arch_profile import build_architecture_profile  # noqa: E402
 from backend.services.sast_context_slicer import (  # noqa: E402
     slice_brace_language_context,
     slice_xml_context,
 )
+from backend.services.sast_entries import collect_entries  # noqa: E402
 from backend.services.sast_evidence import independent_review  # noqa: E402
 
 
@@ -105,11 +110,11 @@ class TestJavaPrefixPrecisionAndApplicabilityGuardrail(unittest.TestCase):
 
     def test_windows_installer_and_webflux_under_mvc_allow_ai_downgrade(self) -> None:
         win_summary = {
-            "cve_id": "CVE-2025-99999",
+            "cve_id": "CVE-2025-49124",
             "package": "org.apache.tomcat.embed/tomcat-embed-core",
             "severity": "HIGH",
-            "title": "CVE-2025-99999 in tomcat-embed-core@9.0.102",
-            "description": "Improper permissions in the Apache Tomcat Windows installer allow local privilege escalation.",
+            "title": "CVE-2025-49124 in tomcat-embed-core@9.0.102",
+            "description": "Untrusted Search Path vulnerability in Apache Tomcat installer for Windows using icacls.exe.",
             "intel": {"in_kev": False},
             "source_evidence": {"is_direct": True, "uses": [], "purl": "pkg:maven/org.apache.tomcat.embed/tomcat-embed-core@9.0.102"},
         }
@@ -118,6 +123,59 @@ class TestJavaPrefixPrecisionAndApplicabilityGuardrail(unittest.TestCase):
         prio, _reason, adjusted = enforce_zero_fn_guardrail(win_summary, "P3", "仅限 Windows 安装器，Linux/嵌入式服务不适用")
         self.assertEqual(prio, "P3")
         self.assertFalse(adjusted)
+
+        # spring-boot-devtools is dev-only tooling, not a core runtime package
+        self.assertFalse(is_core_runtime_package("org.springframework.boot/spring-boot-devtools"))
+        devtools_summary = {
+            "cve_id": "CVE-2026-40972",
+            "package": "org.springframework.boot/spring-boot-devtools",
+            "severity": "HIGH",
+            "title": "CVE-2026-40972 in spring-boot-devtools@2.5.15",
+            "description": "Spring Boot DevTools remote secret comparison is vulnerable to timing attacks",
+            "intel": {"in_kev": False},
+            "source_evidence": {"is_direct": True, "uses": [], "purl": "pkg:maven/org.springframework.boot/spring-boot-devtools@2.5.15"},
+        }
+        inapp_dt, _ = detect_inapplicable_context(devtools_summary)
+        self.assertTrue(inapp_dt)
+        prio_dt, _, adj_dt = enforce_zero_fn_guardrail(devtools_summary, "P3", "开发期专用组件")
+        self.assertEqual(prio_dt, "P3")
+        self.assertFalse(adj_dt)
+
+        # WebSocket CVE with websocket_entries=0 and 0 uses allows downgrade to P2/P3
+        ws_summary = {
+            "cve_id": "CVE-2026-136824",
+            "package": "org.apache.tomcat.embed/tomcat-embed-websocket",
+            "severity": "CRITICAL",
+            "title": "CVE-2026-136824 in tomcat-embed-websocket@9.0.102",
+            "description": "Vulnerability in Apache Tomcat when processing WebSocket messages using permessage-deflate.",
+            "intel": {"in_kev": False},
+            "source_evidence": {"is_direct": False, "uses": [], "purl": "pkg:maven/org.apache.tomcat.embed/tomcat-embed-websocket@9.0.102"},
+        }
+        prio_ws, _, adj_ws = enforce_zero_fn_guardrail(
+            ws_summary, "P2", "websocket_entries=0", application_context={"websocket_entries": 0}
+        )
+        self.assertEqual(prio_ws, "P2")
+        self.assertFalse(adj_ws)
+        # If websocket_entries > 0, guardrail MUST still protect P0
+        prio_ws_active, _, adj_ws_active = enforce_zero_fn_guardrail(
+            ws_summary, "P2", "attempted downgrade", application_context={"websocket_entries": 2}
+        )
+        self.assertEqual(prio_ws_active, "P0")
+        self.assertTrue(adj_ws_active)
+
+        # Embedded Tomcat disabled-by-default CGI/WebDAV/AJP allows downgrade (when not KEV)
+        ajp_summary = {
+            "cve_id": "CVE-2026-78383",
+            "package": "org.apache.tomcat.embed/tomcat-embed-core",
+            "severity": "HIGH",
+            "title": "CVE-2026-78383 in tomcat-embed-core@9.0.102",
+            "description": "Apache Tomcat allows an unauthenticated AJP request to pin an AJP processing thread leading to DoS.",
+            "intel": {"in_kev": False},
+            "source_evidence": {"is_direct": False, "uses": [], "purl": "pkg:maven/org.apache.tomcat.embed/tomcat-embed-core@9.0.102"},
+        }
+        prio_ajp, _, adj_ajp = enforce_zero_fn_guardrail(ajp_summary, "P2", "嵌入式 Tomcat 默认未启用 AJP")
+        self.assertEqual(prio_ajp, "P2")
+        self.assertFalse(adj_ajp)
 
         webflux_summary = {
             "cve_id": "CVE-2025-88888",
@@ -165,7 +223,7 @@ class TestMavenFamilyCveDedup(unittest.TestCase):
         Session = sessionmaker(bind=engine)
         db = Session()
         try:
-            proj = Project(name="sto_test_unit", project_type="source")
+            proj = Project(name="maven_family_dedup_unit", project_type="source")
             db.add(proj)
             db.flush()
             sbom = ProjectSBOM(project_id=proj.id, format="cyclonedx", raw_sbom=json.dumps({"bomFormat": "CycloneDX", "components": []}))
@@ -398,6 +456,45 @@ class TestSastXmlSlicingMergeAndTimeoutRetry(unittest.TestCase):
         asyncio.run(independent_review(reviews, flaky_run_round, deadline=None, concurrency=1, per_call_timeout=60))
         self.assertEqual(attempts, 2)
         self.assertEqual(reviews[0]["status"], "支持")
+
+    def test_phase0_excludes_pom_crowding_and_entries_discover_advice_and_prod_config(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # Dependency manifest mentioning swagger must NOT crowd out application-prod.yml
+            (root / "pom.xml").write_text("<project><artifactId>knife4j-spring-boot-starter</artifactId></project>", encoding="utf-8")
+            (root / "GlobalExceptionHandler.java").write_text(
+                "import org.springframework.web.bind.annotation.RestControllerAdvice;\n"
+                "@RestControllerAdvice\n"
+                "public class GlobalExceptionHandler {}\n",
+                encoding="utf-8",
+            )
+            (root / "SecurityConfig.java").write_text(
+                "import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;\n"
+                "@EnableWebSecurity\n"
+                "public class SecurityConfig { void cfg() { http.permitAll(); } }\n",
+                encoding="utf-8",
+            )
+            (root / "application-prod.yml").write_text(
+                "knife4j:\n  enable: true\n  production: false\nxss:\n  urlPatterns: /system/*,/monitor/*\n",
+                encoding="utf-8",
+            )
+
+            entries = collect_entries(root)
+            entry_files = {item["file"] for item in entries["items"]}
+            self.assertIn("GlobalExceptionHandler.java", entry_files)
+            self.assertIn("SecurityConfig.java", entry_files)
+            self.assertIn("application-prod.yml", entry_files)
+
+            profile = build_architecture_profile(root, entries_report=entries)
+            flag_files = {f for item in profile["config_flags"] for f in item["files"]}
+            self.assertIn("application-prod.yml", flag_files)
+            self.assertNotIn("pom.xml", flag_files)
+            self.assertIn("application-prod.yml", profile["security_config_files"])
+            self.assertIn("GlobalExceptionHandler.java", profile["security_config_files"])
+            self.assertIn("SecurityConfig.java", profile["security_config_files"])
+            # Config/advice entries must NOT inflate http_entries
+            self.assertEqual(profile["exposure"]["http_entries"], 0)
+            self.assertGreaterEqual(profile["exposure"]["config_reads"], 3)
 
 
 if __name__ == "__main__":

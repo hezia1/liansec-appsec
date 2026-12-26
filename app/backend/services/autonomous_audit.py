@@ -20,6 +20,8 @@ READING_RULES = """
 遇到工具输出截断或转存，读取转存文件或重新分段读取，不能把命中名称或文件列表当作读过方法体。
 关键常量必须追到定义和值；返回对象必须追到赋值、DTO/序列化和实际响应入口。
 分别检查对象/部门/发布状态授权、密码策略、各环境配置凭据；不能用“不返回 URL”排除业务数据越权。
+对横切安全与生产配置项专项核查：检查全局异常处理器（@RestControllerAdvice/@ExceptionHandler）是否直接回显 e.getMessage()/堆栈；检查生产配置（application-prod.yml 等）是否开启 Swagger/Knife4j（如 knife4j.enable: true / production: false）且安全配置 permitAll 放行文档端点；核对 XSS 过滤器的 urlPatterns 是否遗漏核心业务路由前缀。
+敏感实体字段反向扩散核查：一旦确认实体（如 SysUser）含未脱敏敏感字段（如 password 无 @JsonIgnore）且公共 SQL 片段（如 selectUserVo）查询了该列，须用 Grep 反向检索全仓引用该 SQL 片段或返回该实体的 Service 与辅助方法（包括超大 Service 文件中后部与尾部的辅助方法，如 setBizData/getUserInfoBy*），防止遗漏深层返回路径。
 同根因列出已验证受影响入口；无法确认的业务前提明确说明，不凭猜测添加漏洞。
 每条发现补充 supporting_claims 字符串数组，把完整主张拆成可分别核实的必要环节（例如配置赋值、实际返回、使用位置）。每条 supporting_claims 必须仅陈述已在 source_anchors 中给出对应文件与行号的直接代码事实，禁止把未锚定的外围封装、种子 SQL、第三方库内部实现或运行时/部署假设写入 supporting_claims（外围局限改写进 defense_analysis）。每条发现补充 source_anchors 数组。按实际数据流排序列出入口、调用、效果与防御的本地证据；若主张某方法缺少权限/过滤注解，须锚定该方法映射注解或签名行。
 每条记录有 role（input/call/effect/control）、相对 file、整数 line、该行完整源码 quote；调用记录另给图谱限定符 caller、callee。

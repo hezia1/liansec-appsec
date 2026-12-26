@@ -290,9 +290,11 @@ def is_core_runtime_package(package_name: str | None, purl: str | None = None) -
     haystack = f"{package_name or ''} {purl or ''}".lower()
     if not haystack.strip():
         return False
-    # Exclude explicit test starters/helpers even if they contain a framework token
+    # Exclude explicit test/dev-only starters/helpers even if they contain a framework token
     lower_name = (package_name or "").lower()
-    if lower_name.endswith(("-test", "-testing", "-test-autoconfigure", "-mock")):
+    if lower_name.endswith(("-test", "-testing", "-test-autoconfigure", "-mock", "-devtools")):
+        return False
+    if "spring-boot-devtools" in haystack:
         return False
     return any(tok in haystack for tok in _CORE_RUNTIME_TOKENS)
 
@@ -451,9 +453,11 @@ _ADVISORY_RANGE_RE = re.compile(
     re.IGNORECASE,
 )
 _WINDOWS_ONLY_RE = re.compile(
-    r"(?:\bwindows\s+installer\b|\bonly\s+(?:affects?|applies?\s+to)\s+(?:microsoft\s+)?windows\b|"
+    r"(?:\bwindows\s+installer\b|\binstaller\s+for\s+(?:microsoft\s+)?windows\b|"
+    r"\bonly\s+(?:affects?|applies?\s+to)\s+(?:microsoft\s+)?windows\b|"
     r"\bon\s+(?:microsoft\s+)?windows\s+only\b|\bwindows[-\s]+only\b|\bnsis\s+installer\b|"
-    r"\bwindows\s+service\s+installer\b|\bwhen\s+running\s+on\s+(?:microsoft\s+)?windows\b)",
+    r"\bwindows\s+service\s+installer\b|\bwhen\s+running\s+on\s+(?:microsoft\s+)?windows\b|"
+    r"\bicacls\.exe\b)",
     re.IGNORECASE,
 )
 _WEBFLUX_ONLY_RE = re.compile(
@@ -464,6 +468,15 @@ _WEBFLUX_ONLY_RE = re.compile(
 _MVC_ALSO_MENTIONED_RE = re.compile(
     r"(?:\bspring\s+webmvc\b|\bspring\s+mvc\b|\bservlet\s+stack\b)",
     re.IGNORECASE,
+)
+_WEBSOCKET_ONLY_RE = re.compile(r"\bwebsocket\b", re.IGNORECASE)
+_TOMCAT_DISABLED_FEATURE_RE = re.compile(
+    r"(?:\b(?:cgi|gci)\s+servlet\b|\bwebdav\b|\bajp\s+(?:connector|request|protocol)\b|"
+    r"\bssi\s+servlet\b|\bserver\s+side\s+includes?\b)",
+    re.IGNORECASE,
+)
+_DEV_ONLY_PACKAGES = (
+    "spring-boot-devtools",
 )
 
 
@@ -555,18 +568,33 @@ def is_nvd_advisory_version_false_positive(
 def detect_inapplicable_context(
     vuln_summary: dict[str, Any],
     sbom_component_names: set[str] | None = None,
+    application_context: dict[str, Any] | None = None,
 ) -> tuple[bool, str | None]:
-    """Identify high-confidence platform/architecture inapplicability for SCA triage.
+    """Identify high-confidence platform/architecture/feature inapplicability for SCA triage.
 
     Allows AI downgrade (and relaxes the core-component P0/P1 floor) ONLY when:
     - Not in CISA KEV and no affected symbol call-site hit; AND
-    - Either (a) advisory explicitly restricts impact to Windows installer/Windows-only
-      runtime, OR (b) advisory explicitly targets Spring WebFlux (without Spring MVC)
-      while the project SBOM positively shows Spring MVC and no WebFlux dependency.
+    - One of the following positive inapplicability signals holds:
+      1. Dev-only tooling component (e.g. spring-boot-devtools, excluded from production JARs);
+      2. Advisory explicitly restricts impact to Windows installer / Windows-only runtime;
+      3. Advisory explicitly targets Spring WebFlux (without Spring MVC) while the SBOM
+         positively shows Spring MVC and no WebFlux dependency;
+      4. WebSocket-only CVE (tomcat-embed-websocket or WebSocket-scoped description) while
+         application architecture profiling shows websocket_entries == 0 and no static WebSocket uses;
+      5. Embedded Tomcat disabled-by-default legacy feature (CGI Servlet, WebDAV, AJP connector, SSI).
     """
     desc = str(vuln_summary.get("description") or "")
     title = str(vuln_summary.get("title") or "")
+    pkg = str(vuln_summary.get("package") or "").lower()
+    source_ev = vuln_summary.get("source_evidence") if isinstance(vuln_summary.get("source_evidence"), dict) else {}
+    purl = str(source_ev.get("purl") or "").lower()
+    uses = source_ev.get("uses")
+    has_uses = isinstance(uses, list) and len(uses) > 0
     text = f"{title}\n{desc}"
+
+    if any(dev_tok in pkg or dev_tok in purl for dev_tok in _DEV_ONLY_PACKAGES):
+        return True, "开发期专用组件（如 spring-boot-devtools，生产打包默认排除且远程调试默认关闭）"
+
     if not text.strip():
         return False, None
 
@@ -581,6 +609,14 @@ def detect_inapplicable_context(
             if has_mvc and not has_webflux:
                 return True, "公告限定于 Spring WebFlux 响应式栈，而本项目 SBOM 为 Spring MVC 且未引入 spring-webflux"
 
+    app_ctx = application_context if isinstance(application_context, dict) else {}
+    is_ws_pkg = "websocket" in pkg or "websocket" in purl
+    if (is_ws_pkg or _WEBSOCKET_ONLY_RE.search(desc)) and app_ctx.get("websocket_entries") == 0 and not has_uses:
+        return True, "公告仅涉及 WebSocket 处理路径，而应用架构分析显示 websocket_entries=0 且源码无 WebSocket 引用"
+
+    if ("tomcat-embed" in pkg or "tomcat-embed" in purl) and _TOMCAT_DISABLED_FEATURE_RE.search(desc):
+        return True, "公告限定于嵌入式 Tomcat 默认关闭的子特性（CGI Servlet / WebDAV / AJP / SSI）"
+
     return False, None
 
 
@@ -590,6 +626,7 @@ def enforce_zero_fn_guardrail(
     reason: str,
     *,
     sbom_component_names: set[str] | None = None,
+    application_context: dict[str, Any] | None = None,
 ) -> tuple[str, str, bool]:
     """Hard code-level zero-false-negative floor applied after LLM triage.
 
@@ -618,6 +655,7 @@ def enforce_zero_fn_guardrail(
     inapplicable, _inapplicable_reason = detect_inapplicable_context(
         vuln_summary,
         sbom_component_names=sbom_component_names,
+        application_context=application_context,
     )
 
     floor: str | None = None
