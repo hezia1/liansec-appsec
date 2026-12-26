@@ -1,13 +1,12 @@
 import { useUIVersion } from './ui-version';
 import { ProjectManagement } from './project-management';
 import { Batches } from './batch';
-import { RequestForm } from './workbench';
 import { AgentAuditDrawer, AuditQueued } from './agent-flow';
 import { LatestProjectReports } from './latest-project-reports';
 import { useState } from 'react';
 import type { FormEvent } from 'react';
 import { api, explain, post } from './api';
-import type { Member, Project } from './api';
+import type { Member, Page, Project, Scan } from './api';
 import { useIdentity } from './auth';
 import { Dialog, formatDate, Heading, Link, navigate, State, useRemote } from './ui';
 export { Dialog };
@@ -146,30 +145,272 @@ export function ProjectDetail({ id }: {
         {scanning&&project&&<StartScan project={project} close={()=>setScanning(false)} onAudit={id=>{setAuditQueued(id);setScanning(false);}}/>}
     </>;
 }
+const IAC_TOOLS = [
+    ['trivy', 'Trivy（容器与通用 IaC）'],
+    ['checkov', 'Checkov（Terraform / K8s / CloudFormation）'],
+    ['kubesec', 'Kubesec（Kubernetes 安全评分）'],
+    ['tflint', 'TFLint（Terraform 静态检查）'],
+] as const;
+
+type SkillOption = { skill_name?: string; name?: string; display_name?: string; purpose?: string; purposes?: string[] };
+
 function StartScan({project,close,onAudit}:{project:Project;close:()=>void;onAudit:(id:number)=>void}) {
-    const [version] = useUIVersion();
     const identity = useIdentity();
     const canScan = identity.canWrite('scans');
     const canAudit = identity.canWrite('agent_scan');
-    const [kind, setKind] = useState(version==='v1'&&canScan?'sca':'');
-    const [advanced, setAdvanced] = useState(false);
-    const types = [...(canScan?[
-        ['sca','软件供应链','识别依赖漏洞，生成依赖清单（SBOM）。'],
-        ['iac','容器与 IaC','检查容器镜像和基础设施配置。'],
-        ['sast','源码审计','分析代码中的安全问题，需要已启用的模型。'],
-    ]:[]), ...(canAudit?[['agent','智能体与扩展审计','审计技能、MCP 服务、插件或智能体，结果关联本项目。']]:[])];
-    const initial = {project_name:project.name, enable_sast:kind==='sast', enable_sca:kind==='sca',  enable_container_iac:kind==='iac', enable_container_iac_ai:false, container_iac_skill_mode:'disabled', scan_mode:kind==='sca'?'sca':'full'};
-    if (kind === 'agent' && canAudit) return <AgentAuditDrawer project={project} close={close} onSubmitted={onAudit}/>;
+
+    const [openAgent, setOpenAgent] = useState(false);
+    const [enableSca, setEnableSca] = useState(false);
+    const [enableScaDenoise, setEnableScaDenoise] = useState(true);
+    const [enableSast, setEnableSast] = useState(true);
+    const [enableIac, setEnableIac] = useState(false);
+    const [enableIacAi, setEnableIacAi] = useState(false);
+
+    const [showAdvanced, setShowAdvanced] = useState(false);
+    const [scanMode, setScanMode] = useState<'full'|'file'|'diff'|'pr'>('full');
+    const [targetFilesText, setTargetFilesText] = useState('');
+    const [branch, setBranch] = useState('');
+    const [baseBranch, setBaseBranch] = useState('');
+    const [skillOverride, setSkillOverride] = useState('');
+    const [enabledIacTools, setEnabledIacTools] = useState<string[]>(IAC_TOOLS.map(([k])=>k));
+    const [iacSubPath, setIacSubPath] = useState('');
+
+    const [busy, setBusy] = useState(false);
+    const [error, setError] = useState<string>();
+
+    const hasSource = !!(project.local_path || project.repo_url);
+    const hasRepo = !!project.repo_url;
+    const anyCodeSelected = enableSca || enableSast || enableIac;
+    const needsAi = enableSast || (enableSca && enableScaDenoise) || (enableIac && enableIacAi);
+
+    const aiStatus = useRemote<{mode?:string; external_enabled?:boolean; channels?:{purpose?:string; model?:string; configured?:boolean}[]}>(
+        canScan && needsAi ? '/api/system/ai/channels' : undefined,
+    );
+    const activeScans = useRemote<Page<Scan>>(
+        canScan ? `/api/scans?project_id=${project.id}&status=running&page_size=5&compact=true` : undefined,
+    );
+    const skillsData = useRemote<{items?:SkillOption[]}|SkillOption[]>(
+        canScan && showAdvanced && enableSast ? '/api/skills?page_size=100' : undefined,
+    );
+
+    if (openAgent && canAudit) {
+        return <AgentAuditDrawer project={project} close={close} onSubmitted={onAudit}/>;
+    }
+
+    const aiDisabled = aiStatus.data && (aiStatus.data.mode !== 'external' || aiStatus.data.external_enabled === false);
+    const sastChannel = aiStatus.data?.channels?.find(c => c.purpose === 'sast' || c.purpose === 'default') || aiStatus.data?.channels?.[0];
+    const runningCount = activeScans.data?.total ?? 0;
+
+    const rawSkills: SkillOption[] = Array.isArray(skillsData.data)
+        ? skillsData.data
+        : Array.isArray(skillsData.data?.items) ? skillsData.data.items : [];
+    const sastSkills = rawSkills.filter(s => {
+        const name = s.skill_name || s.name;
+        if (!name) return false;
+        const purposes = Array.isArray(s.purposes) ? s.purposes : s.purpose ? [s.purpose] : [];
+        return !purposes.length || purposes.some(p => /sast|audit|code|security/i.test(p));
+    });
+
+    const hasAdvancedControls = hasRepo || enableSast || enableIac;
+
+    function toggleIacTool(tool: string, checked: boolean) {
+        setEnabledIacTools(prev => checked ? Array.from(new Set([...prev, tool])) : prev.filter(item => item !== tool));
+    }
+
+    async function submit(event: FormEvent) {
+        event.preventDefault();
+        if (!anyCodeSelected || !hasSource) return;
+
+        const targetFiles = enableSast && scanMode === 'file'
+            ? targetFilesText.split(/\r?\n/).map(s => s.trim()).filter(Boolean)
+            : [];
+        if (enableSast && scanMode === 'file' && !targetFiles.length) {
+            setError('指定文件模式需要至少填写一个相对项目根目录的文件路径。');
+            return;
+        }
+        if (enableIac && !enabledIacTools.length) {
+            setError('启用容器与 IaC 检查时，请至少保留一个检查工具。');
+            return;
+        }
+
+        const effectiveMode = enableSast ? scanMode : (enableSca && !enableIac ? 'sca' : 'full');
+        const disabledIacTools = enableIac
+            ? IAC_TOOLS.map(([k]) => k).filter(k => !enabledIacTools.includes(k))
+            : [];
+        const trimmedIacPath = iacSubPath.trim().replace(/^\/+/, '');
+
+        const payload: Record<string, unknown> = {
+            project_name: project.name,
+            enable_sast: enableSast,
+            enable_sca: enableSca,
+            enable_sca_denoise: enableSca ? enableScaDenoise : false,
+            enable_container_iac: enableIac,
+            enable_container_iac_ai: enableIac ? enableIacAi : false,
+            container_iac_skill_mode: enableIac && enableIacAi ? 'auto_append' : 'disabled',
+            scan_mode: effectiveMode,
+        };
+        if (hasRepo && branch.trim()) payload.branch = branch.trim();
+        if (enableSast && (scanMode === 'diff' || scanMode === 'pr') && baseBranch.trim()) {
+            payload.base_branch = baseBranch.trim();
+        }
+        if (enableSast && scanMode === 'file') {
+            payload.target_files = targetFiles;
+        }
+        if (enableSast && skillOverride.trim()) {
+            payload.skill_override = skillOverride.trim();
+        }
+        if (enableIac && disabledIacTools.length) {
+            payload.container_iac_disabled_tools = disabledIacTools;
+        }
+        if (enableIac && trimmedIacPath) {
+            payload.container_iac_target = { target_type: 'path', path: trimmedIacPath };
+        }
+
+        setBusy(true);
+        setError(undefined);
+        try {
+            const res = await post<{task_id?:number; task_ids?:Record<string,number>}>('/api/scans', payload);
+            window.dispatchEvent(new Event('scans-updated'));
+            const nextId = res.task_id ?? (res.task_ids ? Object.values(res.task_ids)[0] : undefined);
+            close();
+            if (nextId) navigate(`/scans/${nextId}`);
+        } catch (err) {
+            setError(explain(err));
+        } finally {
+            setBusy(false);
+        }
+    }
+
     return <Dialog title="运行安全扫描" close={close}>
-        <p className="subtitle">扫描结果关联到项目「{project.name}」。</p>
-        {version==='v2'?<fieldset className="scan-types"><legend>分析类型</legend>{types.map(([value,label,description])=><label key={value}>
-            <input type="radio" name="scan-type" value={value} checked={kind===value} onChange={()=>setKind(value)}/>
-            <span><strong>{label}</strong><small>{description}</small></span>
-        </label>)}</fieldset>:<label>分析类型<select aria-label="分析类型" value={kind} onChange={e=>setKind(e.target.value)}>{!kind&&<option value="">请选择</option>}{types.map(([value,title])=><option key={value} value={value}>{title}</option>)}</select></label>}
-        {kind&&<>
-            <p className="notice">{kind==='sca'?'生成 SBOM 后匹配依赖漏洞；对高危及以上结果，后台自动尝试 AI 降噪。':kind==='iac'?'运行本地容器和基础设施配置检查，默认关闭 AI 复核。':'源码审计需要已启用的真实模型配置。提交成功只代表进入队列，请查看最终执行状态。'}</p>
-            {kind!=='sca'&&<label className="checkbox"><input type="checkbox" checked={advanced} onChange={e=>setAdvanced(e.target.checked)}/>高级扫描选项</label>}
-            <RequestForm key={kind+advanced} title="提交扫描任务" path="/api/scans" initial={initial} fixed={advanced?undefined:initial} fields={kind==='sca'?['branch']:advanced?undefined:['branch']} after={value=>{if(value.task_id)navigate(`/scans/${value.task_id}`);}}/>
-        </>}
+        <p className="subtitle">扫描结果关联到项目「{project.name}」。通常只需勾选分析类型后直接提交，无需额外配置。</p>
+        {canScan && <form className="scan-launch-form" onSubmit={submit}>
+            {!hasSource && <p className="notice warning" role="alert">该项目尚未上传源码且未连接代码仓库，请先在项目页上传源码或绑定仓库后再启动扫描。</p>}
+            {runningCount > 0 && <p className="notice">当前项目已有 {runningCount} 个扫描任务正在运行中，新提交的任务将自动并发或排队执行。</p>}
+
+            <fieldset className="scan-types">
+                <legend>代码安全分析（可单选或多选组合）</legend>
+
+                <div className={`scan-module-card ${enableSast ? 'selected' : ''}`}>
+                    <label>
+                        <input type="checkbox" checked={enableSast} onChange={e => setEnableSast(e.target.checked)}/>
+                        <span>
+                            <strong>源码审计（SAST）</strong>
+                            <small>Semgrep 静态预扫 + 架构画像 + AI 并发源码审计与蓝方独立复核。</small>
+                        </span>
+                    </label>
+                </div>
+
+                <div className={`scan-module-card ${enableSca ? 'selected' : ''}`}>
+                    <label>
+                        <input type="checkbox" checked={enableSca} onChange={e => setEnableSca(e.target.checked)}/>
+                        <span>
+                            <strong>软件供应链（SCA）</strong>
+                            <small>生成 SBOM 依赖清单与依赖图，结合 AST 调用点与 CVSS/EPSS/KEV 匹配组件漏洞。</small>
+                        </span>
+                    </label>
+                    {enableSca && <div className="scan-module-sub">
+                        <label className="checkbox">
+                            <input type="checkbox" checked={enableScaDenoise} onChange={e => setEnableScaDenoise(e.target.checked)}/>
+                            <span>启用 SCA AI 降噪（推荐，结合暴露面与调用可达性智能分级）</span>
+                        </label>
+                    </div>}
+                </div>
+
+                <div className={`scan-module-card ${enableIac ? 'selected' : ''}`}>
+                    <label>
+                        <input type="checkbox" checked={enableIac} onChange={e => setEnableIac(e.target.checked)}/>
+                        <span>
+                            <strong>容器与基础设施（IaC）</strong>
+                            <small>使用本地 Trivy / Checkov / Kubesec / TFLint 检查 Dockerfile、K8s 与 Terraform 配置。</small>
+                        </span>
+                    </label>
+                    {enableIac && <div className="scan-module-sub">
+                        <label className="checkbox">
+                            <input type="checkbox" checked={enableIacAi} onChange={e => setEnableIacAi(e.target.checked)}/>
+                            <span>启用 IaC AI 深度分析（默认关闭，仅运行本地静态规则）</span>
+                        </label>
+                    </div>}
+                </div>
+            </fieldset>
+
+            {enableSast && enableSca && <p className="notice">同时勾选 SAST 与 SCA 时将自动拆分为 2 个并行任务执行，两边均内置离线上下文兜底，互不阻塞。</p>}
+            {needsAi && aiDisabled && <p className="notice warning" role="alert">当前外部 AI 模型未启用，{enableSast ? '源码审计将无法执行' : 'AI 降噪/分析将被跳过'}。请先前往 <Link href="/settings">模型配置</Link> 开启。</p>}
+            {needsAi && !aiDisabled && sastChannel?.model && <p className="muted scan-model-hint">已检测到可用外部模型：<code>{sastChannel.model}</code></p>}
+
+            {anyCodeSelected && hasAdvancedControls && <div className="scan-advanced-box">
+                <button type="button" className="text-button scan-advanced-toggle" aria-expanded={showAdvanced} onClick={() => setShowAdvanced(v => !v)}>
+                    {showAdvanced ? '▾ 收起高级选项' : '▸ 高级选项（可选，默认全量扫描）'}
+                </button>
+                {showAdvanced && <div className="scan-advanced-fields">
+                    {hasRepo && <label>
+                        Git 分支（可选）
+                        <input value={branch} onChange={e => setBranch(e.target.value)} placeholder="留空则使用仓库默认分支"/>
+                    </label>}
+
+                    {enableSast && <>
+                        <label>
+                            源码审计范围
+                            <select value={scanMode} onChange={e => setScanMode(e.target.value as 'full'|'file'|'diff'|'pr')}>
+                                <option value="full">全量源码审计（推荐）</option>
+                                <option value="file">仅审计指定文件</option>
+                                {hasRepo && <option value="diff">仅审计变更差异（diff）</option>}
+                                {hasRepo && <option value="pr">合并请求变更审计（PR）</option>}
+                            </select>
+                        </label>
+                        {scanMode === 'file' && <label>
+                            目标文件路径（每行一个，相对项目根目录）
+                            <textarea rows={4} className="code-input" value={targetFilesText} onChange={e => setTargetFilesText(e.target.value)} placeholder={"src/main/java/com/example/Controller.java\nsrc/api/auth.py"}/>
+                        </label>}
+                        {(scanMode === 'diff' || scanMode === 'pr') && <label>
+                            基线分支（可选）
+                            <input value={baseBranch} onChange={e => setBaseBranch(e.target.value)} placeholder="例如 main"/>
+                        </label>}
+                        <label>
+                            指定审计技能（可选）
+                            {sastSkills.length > 0 ? <select value={skillOverride} onChange={e => setSkillOverride(e.target.value)}>
+                                <option value="">自动匹配项目适用技能（默认）</option>
+                                {sastSkills.map(s => {
+                                    const val = s.skill_name || s.name || '';
+                                    return <option key={val} value={val}>{s.display_name ? `${s.display_name} (${val})` : val}</option>;
+                                })}
+                            </select> : <input value={skillOverride} onChange={e => setSkillOverride(e.target.value)} placeholder="留空则按项目语言自动匹配"/>}
+                        </label>
+                    </>}
+
+                    {enableIac && <>
+                        <div className="scan-iac-tools">
+                            <span className="scan-field-label">启用的 IaC 检查工具</span>
+                            <div className="scan-iac-tool-list">
+                                {IAC_TOOLS.map(([key, title]) => <label key={key} className="checkbox">
+                                    <input type="checkbox" checked={enabledIacTools.includes(key)} onChange={e => toggleIacTool(key, e.target.checked)}/>
+                                    <span>{title}</span>
+                                </label>)}
+                            </div>
+                        </div>
+                        <label>
+                            限定扫描子路径（可选）
+                            <input value={iacSubPath} onChange={e => setIacSubPath(e.target.value)} placeholder="留空扫描整个仓库，例如 deploy/k8s"/>
+                        </label>
+                    </>}
+                </div>}
+            </div>}
+
+            {error && <p className="notice error" role="alert">{error}</p>}
+
+            <footer className="dialog-actions">
+                <button type="button" className="secondary" disabled={busy} onClick={close}>取消</button>
+                <button disabled={busy || !anyCodeSelected || !hasSource || (enableSast && !!aiDisabled)}>
+                    {busy ? '正在提交…' : enableSast && enableSca ? '提交并发扫描任务' : '提交扫描任务'}
+                </button>
+            </footer>
+        </form>}
+
+        {canAudit && <div className="scan-agent-divider">
+            <div>
+                <strong>需要审计 AI 技能、MCP 服务或智能体扩展？</strong>
+                <small className="muted">智能体与扩展审计使用独立专用配置流程，结果同样关联至本项目。</small>
+            </div>
+            <button type="button" className="secondary" onClick={() => setOpenAgent(true)}>智能体与扩展审计 ›</button>
+        </div>}
     </Dialog>;
 }

@@ -233,6 +233,8 @@ function ScanFindings({scan, modern}: {scan:Scan;modern:boolean}) {
     const currentPage = Math.min(page,Math.max(1,Math.ceil(findings.length/20)));
     const visible = findings.slice((currentPage-1)*20,currentPage*20);
     const active = isActive(scan.status);
+    const activity = scan.summary?.scan_activity as {phase?:string;stage_completed?:number;stage_total?:number}|undefined;
+    const reviewingLive = active && scan.summary?.execution_flow === 'autonomous_cli' && activity?.phase === 'independent_review';
     return <section className="panel scan-findings">
         <div className="panel-toolbar">
             <div><strong>扫描发现</strong><span className="muted">{scan.findings?`${all.length} 条已返回的发现`:'未返回发现明细'}</span></div>
@@ -240,6 +242,7 @@ function ScanFindings({scan, modern}: {scan:Scan;modern:boolean}) {
                 <option value="">全部严重度</option>{levels.map(level=><option key={level} value={level}>{displayValue('severity',level)}</option>)}
             </select></label>
         </div>
+        {reviewingLive&&<p className="notice">蓝方独立复核进行中{typeof activity?.stage_completed==='number'&&typeof activity?.stage_total==='number'&&activity.stage_total>0?`（已完成 ${activity.stage_completed}/${activity.stage_total} 批）`:''}：当前列表显示红方暂存的 {all.length} 条候选发现，全部批次复核完成后将一次性刷新最终确认状态。</p>}
         {groups.length>0&&<div className="scope-summary">
             <div className="actions" aria-label="按结果分类筛选">
                 {[['全部',all.length] as const,...groups].map(([key,n])=><button key={key} type="button"

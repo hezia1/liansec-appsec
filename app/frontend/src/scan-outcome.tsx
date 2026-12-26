@@ -29,10 +29,30 @@ export function CompletionNotice({scan}:{scan:Scan}){
     return scan.error_message?<p className="notice error">{/SoftTimeLimitExceeded|Scan exceeded Celery time limit/.test(scan.error_message)?'任务达到队列执行时限，审计未完成。已保存的发现可在下方查看。':scan.error_message}</p>:null;
 }
 
+type ScanActivity = {
+    phase?: string;
+    stage_completed?: number;
+    stage_total?: number;
+    elapsed_seconds?: number;
+    findings_saved?: number;
+};
+
 export function ExecutionProgress({scan}: {scan:Scan}) {
     if (isActive(scan.status) && scan.summary?.execution_flow === 'autonomous_cli') {
-        const activity = scan.summary.scan_activity as {findings_saved?:number}|undefined;
-        return <><span>自主审计进行中 · 已保存 {activity?.findings_saved ?? 0} 条发现</span><progress aria-label="自主审计进行中"/></>;
+        const activity = scan.summary.scan_activity as ScanActivity | undefined;
+        const saved = activity?.findings_saved ?? 0;
+        const done = activity?.stage_completed;
+        const tot = activity?.stage_total;
+        const hasStage = typeof done === 'number' && typeof tot === 'number' && tot > 0;
+        if (activity?.phase === 'independent_review' && hasStage) {
+            const pct = Math.min(99, Math.max(scan.progress || 50, 50 + Math.floor(40 * done / tot)));
+            return <><span>蓝方独立复核 · {done}/{tot} 批 · 已保存 {saved} 条发现</span><progress aria-label="蓝方独立复核进度" max={100} value={pct}/></>;
+        }
+        if (activity?.phase === 'source_batch' && hasStage) {
+            const pct = Math.min(50, Math.max(scan.progress || 20, 20 + Math.floor(30 * done / tot)));
+            return <><span>红方并发审计 · {done}/{tot} 批 · 已保存 {saved} 条发现</span><progress aria-label="红方并发审计进度" max={100} value={pct}/></>;
+        }
+        return <><span>自主审计进行中 · 已保存 {saved} 条发现</span><progress aria-label="自主审计进行中"/></>;
     }
     const audit = scan.summary?.audit as AuditSummary | undefined;
     const audited = audit && (audit.units_total || 0) > 0;
@@ -49,9 +69,25 @@ export function ScanOutcome({scan}: {scan:Scan}) {
     const unavailable = /AI_NOT_CONFIGURED|not configured|endpoint is disabled/i.test(scan.error_message || '');
     if (hasSourceLedger(scan)) return <AuditProgress value={summary.audit as AuditSummary} active={isActive(scan.status)}/>;
     if (!retest && summary.execution_flow === 'autonomous_cli') {
-        const activity = summary.scan_activity as {findings_saved?:number;elapsed_seconds?:number}|undefined;
+        const activity = summary.scan_activity as ScanActivity | undefined;
         const saved = scan.findings?.length ?? activity?.findings_saved ?? count('total');
-        return <section className="panel scan-audit-state" aria-label="源码审计执行状态"><h2>源码审计</h2><p>{isActive(scan.status)?`已运行 ${Math.floor((activity?.elapsed_seconds??0)/60)} 分钟。`:'执行已结束。'}{saved===undefined?'发现数量暂不可用。':`已保存 ${saved} 条发现。`}</p></section>;
+        const mins = Math.floor((activity?.elapsed_seconds ?? 0) / 60);
+        const done = activity?.stage_completed;
+        const tot = activity?.stage_total;
+        const hasStage = typeof done === 'number' && typeof tot === 'number' && tot > 0;
+        let detail: string;
+        if (isActive(scan.status)) {
+            if (activity?.phase === 'independent_review' && hasStage) {
+                detail = `蓝方独立证据复核中（已完成 ${done}/${tot} 批），已运行 ${mins} 分钟。全部批次复核结束后将统一回写这 ${saved ?? 0} 条发现的最终确认结论。`;
+            } else if (activity?.phase === 'source_batch' && hasStage) {
+                detail = `红方并发源码审计中（已完成 ${done}/${tot} 批），已运行 ${mins} 分钟，已暂存 ${saved ?? 0} 条候选发现。`;
+            } else {
+                detail = `已运行 ${mins} 分钟。${saved === undefined ? '发现数量暂不可用。' : `已保存 ${saved} 条发现。`}`;
+            }
+        } else {
+            detail = `执行已结束。${saved === undefined ? '发现数量暂不可用。' : `已保存 ${saved} 条发现。`}`;
+        }
+        return <section className="panel scan-audit-state" aria-label="源码审计执行状态"><h2>源码审计</h2><p>{detail}</p></section>;
     }
     if (!retest && !unavailable) return null;
     const active = isActive(scan.status);
