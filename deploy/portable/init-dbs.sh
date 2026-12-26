@@ -12,7 +12,7 @@ echo "[init-dbs] Downloading Grype vulnerability database into $GRYPE_DB_DIR..."
 GRYPE_DB_CACHE_DIR="$GRYPE_DB_DIR" grype db update
 
 echo "[init-dbs] Downloading Trivy vulnerability database into $TRIVY_DB_DIR..."
-TRIVY_CACHE_DIR="$TRIVY_DB_DIR" trivy image --download-db-only
+TRIVY_SKIP_DB_UPDATE=false TRIVY_CACHE_DIR="$TRIVY_DB_DIR" trivy image --download-db-only
 
 chown -R scanner:scanner "$GRYPE_DB_DIR" "$TRIVY_DB_DIR" 2>/dev/null || true
 echo "[init-dbs] Vulnerability databases ready."
