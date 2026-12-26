@@ -7,6 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from backend.services.audit_inventory import SKIP, SUFFIXES
+from backend.services.sast_context_slicer import build_semantic_source_context
 
 
 # The CLI returns this object in the result envelope's structured_output field.
@@ -42,19 +43,61 @@ REVIEW_SCHEMA = {
 }
 
 
-def call_edges(project_id, root):
+def _validated_graph_builder(project_id, root):
     if not project_id:
-        return set()
+        return None
     from backend.services.graph_builder import GraphBuilder
     builder = GraphBuilder(project_id)
     database = Path(builder.graph_db)
     expected = root / ".code-review-graph" / "graph.db"
     if not database.exists() or database.resolve() != expected or expected.parent.is_symlink():
+        return None
+    return builder
+
+
+def call_edges(project_id, root):
+    """Load all CALLS edges directly from CRG SQLite without the 500-node UI limit."""
+    builder = _validated_graph_builder(project_id, root)
+    if builder is None:
         return set()
-    graph = builder.query_graph_data()
-    names = {node["id"]: node["qualified_name"] for node in graph["nodes"]}
-    return {(names.get(edge["source"]), names.get(edge["target"])) for edge in graph["edges"]
-            if edge["kind"] == "CALLS"}
+    return builder.query_call_edges()
+
+
+def _symbol_matches_qualified(short_or_full, qualified):
+    if not short_or_full or not qualified:
+        return False
+    if short_or_full == qualified:
+        return True
+    return qualified.endswith("." + short_or_full) or qualified.endswith("::" + short_or_full)
+
+
+def _has_call_edge(edges, caller, callee):
+    if not caller or not callee or not edges:
+        return False
+    if (caller, callee) in edges:
+        return True
+    # Fall back to unambiguous suffix match for short class.method vs FQCN in CRG
+    return any(
+        _symbol_matches_qualified(caller, src) and _symbol_matches_qualified(callee, dst)
+        for src, dst in edges
+    )
+
+
+def _safe_source_file(root, rel_path):
+    if not isinstance(rel_path, str) or not rel_path.strip():
+        return None
+    path = Path(rel_path)
+    if path.is_absolute() or path.suffix.lower() not in SUFFIXES:
+        return None
+    if any(part.startswith(".") or part in SKIP for part in path.parts):
+        return None
+    try:
+        actual = (root / path).resolve()
+        if actual != root / path or not actual.is_file() or actual.stat().st_size > 2 * 1024 * 1024:
+            return None
+        return actual
+    except (OSError, ValueError, RuntimeError):
+        return None
 
 
 def verify_citation(root, evidence):
@@ -63,15 +106,12 @@ def verify_citation(root, evidence):
     quote = evidence.get("quote")
     if not isinstance(file, str) or not isinstance(quote, str) or not quote.strip():
         return False
-    path = Path(file)
-    if path.is_absolute() or path.suffix.lower() not in SUFFIXES or type(line) is not int or line < 1:
+    if type(line) is not int or line < 1:
         return False
-    if any(part.startswith(".") or part in SKIP for part in path.parts):
+    actual = _safe_source_file(root, file)
+    if actual is None:
         return False
     try:
-        actual = (root / path).resolve()
-        if actual != root / path or not actual.is_file() or actual.stat().st_size > 2 * 1024 * 1024:
-            return False
         with actual.open(encoding="utf-8-sig") as source:
             for number, content in enumerate(source, 1):
                 if number == line:
@@ -127,7 +167,7 @@ def trace_paths(finding, anchors):
     return result
 
 
-def inspect_finding(root, finding, edges):
+def inspect_finding(root, finding, edges, *, graph_builder=None):
     from backend.services.result_parser import normalize_finding
     value = normalize_finding(finding)
     result = {"title": value["title"], "file": value["file_path"], "line": value["line_number"],
@@ -149,7 +189,11 @@ def inspect_finding(root, finding, edges):
         cited["line"] = anchor.get("line") if type(anchor.get("line")) is int else None
         cited["matched"] = verify_citation(root, cited)
         if cited["role"] == "call":
-            cited["graph_edge"] = "图谱存在此调用边" if (cited["caller"], cited["callee"]) in edges else "未取得对应调用边"
+            cited["graph_edge"] = (
+                "图谱存在此调用边"
+                if _has_call_edge(edges, cited["caller"], cited["callee"])
+                else "未取得对应调用边"
+            )
         result["anchors"].append(cited)
         indexed[index] = cited
     paths = trace_paths(finding, indexed)
@@ -178,25 +222,29 @@ def inspect_finding(root, finding, edges):
                     path["gaps"].append(f"{step['file']}:{step['line']} 调用边待核对。")
             path["gaps"] = list(dict.fromkeys(path["gaps"]))
         result["flow_paths"] = paths
-    # Only open files already accepted by the source citation verifier.
-    context = {}
-    for anchor in result["anchors"]:
-        if not anchor["matched"]:
-            continue
-        name, center = anchor["file"], anchor["line"]
-        try:
-            with (root / name).open(encoding="utf-8-sig") as stream:
-                for number, line in enumerate(stream, 1):
-                    if number > center + 5:
-                        break
-                    quote = line.strip()
-                    if center - 5 <= number and 0 < len(quote) <= 600:
-                        context[name, number] = {"file": name, "line": number, "quote": quote}
-        except (OSError, UnicodeError):
-            continue
-    # Prioritize red citations, then nearby context within the evidence budget.
-    ordered = [(a["file"], a["line"]) for a in result["anchors"] if a["matched"]]
-    result["source_context"] = [context[k] for k in dict.fromkeys([*ordered, *context]) if k in context][:48]
+    # Gather optional 1-hop callee definitions from CRG graph (strictly path-verified).
+    callee_defs = []
+    if graph_builder is not None and hasattr(graph_builder, "query_callee_locations"):
+        seen_callees = set()
+        for anchor in result["anchors"]:
+            if not anchor["matched"]:
+                continue
+            for callee in graph_builder.query_callee_locations(anchor["file"], anchor["line"], limit=3):
+                key = (callee.get("file"), callee.get("line_start"))
+                if key not in seen_callees:
+                    seen_callees.add(key)
+                    callee_defs.append(callee)
+                if len(callee_defs) >= 6:
+                    break
+            if len(callee_defs) >= 6:
+                break
+    # Build semantic source context (enclosing function + annotations + class header + middleware + callees).
+    result["source_context"] = build_semantic_source_context(
+        root,
+        result["anchors"],
+        callee_defs=callee_defs,
+        safe_file_checker=_safe_source_file,
+    )
     return result
 
 def adjudicate(review, candidate, row):

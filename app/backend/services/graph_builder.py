@@ -183,6 +183,140 @@ class GraphBuilder:
             logger.error(f"query_graph_data failed: {e}")
             return {"nodes": [], "edges": [], "communities": [], "community_summaries": []}
 
+    def query_call_edges(self, *, max_edges: int = 200_000) -> set[tuple[str, str]]:
+        """Query CALLS edges directly from CRG SQLite without the 500-node UI cap.
+
+        Used by SAST evidence verification so medium/large repositories do not
+        suffer false 'missing call edge' gaps caused by visualization limits.
+        """
+        db_path = self._crg_db_path()
+        if not db_path:
+            return set()
+
+        import sqlite3
+        conn = None
+        try:
+            try:
+                conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+            except sqlite3.OperationalError:
+                conn = sqlite3.connect(str(db_path))
+            cur = conn.cursor()
+            cur.execute(
+                "SELECT source_qualified, target_qualified "
+                "FROM edges WHERE kind = 'CALLS' LIMIT ?",
+                (max(1, int(max_edges)),),
+            )
+            return {
+                (row[0], row[1])
+                for row in cur.fetchall()
+                if row[0] and row[1]
+            }
+        except Exception as e:
+            logger.error(f"query_call_edges failed: {e}")
+            return set()
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+
+    def query_callee_locations(
+        self,
+        file_path: str,
+        line_number: int,
+        *,
+        limit: int = 3,
+    ) -> list[dict]:
+        """Find 1-hop callee definitions invoked by the symbol enclosing (file_path, line_number).
+
+        Prioritizes security-relevant helpers (auth/perm/check/guard/validate/sanitize)
+        and degrades gracefully if the CRG schema lacks line-span columns.
+        """
+        db_path = self._crg_db_path()
+        if not db_path or not file_path or type(line_number) is not int or line_number < 1:
+            return []
+
+        import sqlite3
+        norm_path = str(file_path).replace("\\", "/").lstrip("./")
+        conn = None
+        try:
+            try:
+                conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+            except sqlite3.OperationalError:
+                conn = sqlite3.connect(str(db_path))
+            conn.row_factory = sqlite3.Row
+            cur = conn.cursor()
+
+            cur.execute("PRAGMA table_info(nodes)")
+            cols = {row["name"] for row in cur.fetchall()}
+            start_col = "line_start" if "line_start" in cols else ("start_line" if "start_line" in cols else None)
+            end_col = "line_end" if "line_end" in cols else ("end_line" if "end_line" in cols else None)
+            if not start_col or not end_col or "qualified_name" not in cols or "file_path" not in cols:
+                return []
+
+            # Match exact relative path or suffix (CRG may store absolute or relative paths)
+            cur.execute(
+                f"SELECT qualified_name, {start_col} AS ls, {end_col} AS le "
+                f"FROM nodes "
+                f"WHERE (file_path = ? OR replace(file_path, '\\', '/') LIKE ?) "
+                f"AND {start_col} IS NOT NULL AND {end_col} IS NOT NULL "
+                f"AND {start_col} <= ? AND {end_col} >= ? "
+                f"AND kind != 'File' "
+                f"ORDER BY ({end_col} - {start_col}) ASC LIMIT 1",
+                (norm_path, f"%/{norm_path}", line_number, line_number),
+            )
+            enclosing = cur.fetchone()
+            if not enclosing or not enclosing["qualified_name"]:
+                return []
+
+            cur.execute(
+                f"SELECT DISTINCT n.file_path, n.name, n.qualified_name, "
+                f"n.{start_col} AS ls, n.{end_col} AS le "
+                f"FROM edges e "
+                f"JOIN nodes n ON n.qualified_name = e.target_qualified "
+                f"WHERE e.kind = 'CALLS' AND e.source_qualified = ? "
+                f"AND n.file_path IS NOT NULL AND n.{start_col} IS NOT NULL "
+                f"AND n.kind != 'Test' LIMIT 30",
+                (enclosing["qualified_name"],),
+            )
+            security_tokens = (
+                "auth", "perm", "role", "access", "guard", "check", "verify",
+                "valid", "sanit", "escape", "filter", "owner", "tenant", "allow",
+                "policy", "csrf", "token", "session",
+            )
+            candidates = []
+            repo_prefix = (str(self._workspace_dir).replace("\\", "/").rstrip("/") + "/") if self._workspace_dir else ""
+            for row in cur.fetchall():
+                raw_fp = str(row["file_path"]).replace("\\", "/")
+                if repo_prefix and raw_fp.startswith(repo_prefix):
+                    rel_fp = raw_fp[len(repo_prefix):]
+                else:
+                    rel_fp = raw_fp.lstrip("./")
+                name_lower = f"{row['name'] or ''} {row['qualified_name'] or ''}".lower()
+                priority = 0 if any(tok in name_lower for tok in security_tokens) else 1
+                candidates.append((
+                    priority,
+                    rel_fp == norm_path,
+                    {
+                        "file": rel_fp,
+                        "line_start": int(row["ls"]),
+                        "line_end": int(row["le"]) if row["le"] is not None else int(row["ls"]),
+                        "qualified_name": row["qualified_name"],
+                    },
+                ))
+            candidates.sort(key=lambda item: (item[0], item[1], item[2]["file"], item[2]["line_start"]))
+            return [item[2] for item in candidates[:max(1, int(limit))]]
+        except Exception as e:
+            logger.debug(f"query_callee_locations skipped: {e}")
+            return []
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+
     # ------------------------------------------------------------------
     # Build / Update
     # ------------------------------------------------------------------

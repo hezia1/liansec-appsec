@@ -3056,6 +3056,7 @@ def get_sca_vulnerabilities(
 
     snapshot = db.get(ProjectSBOM, sbom_id)
     diagnostics = _load_sca_diagnostics(snapshot)
+    from backend.services.grype_intel import extract_grype_intel
     from backend.services.java_source_evidence import java_advisory_assessment
     from backend.services.result_scope import usage
     result = []
@@ -3096,6 +3097,7 @@ def get_sca_vulnerabilities(
                                 "uses": evidence.get("uses", {}).get(comp.purl, []) if comp else []},
             "ai_priority": v.ai_priority,
             "ai_reason": v.ai_reason,
+            "threat_intel": extract_grype_intel(v.raw_match),
             "created_at": v.created_at.isoformat() if v.created_at else None,
         })
 

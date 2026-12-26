@@ -469,11 +469,17 @@ async def run_autonomous_audit(workspace_dir, target_files=None, skill_name=None
 
     async def review_findings(reason, session_deadline):
         if findings:
-            from backend.services.sast_evidence import call_edges, inspect_finding, independent_review
+            from backend.services.sast_evidence import (
+                _validated_graph_builder,
+                call_edges,
+                independent_review,
+                inspect_finding,
+            )
             root = Path(workspace_dir).resolve()
+            graph_builder = _validated_graph_builder(project_id, root)
             edges = call_edges(project_id, root)
             ai_only = [f for f in findings.values() if f.get('fallback_source') != 'semgrep']
-            reviews = [inspect_finding(root, finding, edges) for finding in ai_only]
+            reviews = [inspect_finding(root, finding, edges, graph_builder=graph_builder) for finding in ai_only]
             meta['audit_completion']['finding_reviews'] = reviews
             if reviews:
                 emit_progress('independent_review', 0, len(reviews))
