@@ -78,6 +78,30 @@ _JAVA_KNOWN_PREFIXES = {
     "commons-lang/commons-lang": ("org.apache.commons.lang",),
     "org.apache.commons/commons-lang3": ("org.apache.commons.lang3",),
     "org.apache.commons/commons-text": ("org.apache.commons.text",),
+    "org.apache.commons/commons-compress": ("org.apache.commons.compress",),
+    "org.apache.commons/commons-pool2": ("org.apache.commons.pool2",),
+    "org.apache.commons/commons-math3": ("org.apache.commons.math3",),
+    "org.apache.commons/commons-email": ("org.apache.commons.mail",),
+    "org.apache.commons/commons-dbcp2": ("org.apache.commons.dbcp2",),
+    "org.apache.commons/commons-net": ("org.apache.commons.net",),
+    "org.apache.commons/commons-configuration2": ("org.apache.commons.configuration2",),
+    "org.apache.commons/commons-csv": ("org.apache.commons.csv",),
+    "org.apache.commons/commons-vfs2": ("org.apache.commons.vfs2",),
+    "org.apache.commons/commons-exec": ("org.apache.commons.exec",),
+    "org.apache.commons/commons-digester3": ("org.apache.commons.digester3",),
+    "org.apache.commons/commons-cli": ("org.apache.commons.cli",),
+    "org.apache.commons/commons-validator": ("org.apache.commons.validator",),
+    "org.springframework/spring-web": ("org.springframework.web", "org.springframework.http"),
+    "org.springframework/spring-webmvc": ("org.springframework.web.servlet",),
+    "org.springframework/spring-webflux": ("org.springframework.web.reactive",),
+    "org.springframework/spring-expression": ("org.springframework.expression",),
+    "org.springframework/spring-context": ("org.springframework.context",),
+    "org.springframework/spring-core": ("org.springframework.core", "org.springframework.util"),
+    "org.springframework.security/spring-security-core": ("org.springframework.security.core", "org.springframework.security.access", "org.springframework.security.authentication"),
+    "org.springframework.security/spring-security-web": ("org.springframework.security.web",),
+    "org.springframework.security/spring-security-config": ("org.springframework.security.config",),
+    "org.springframework.data/spring-data-commons": ("org.springframework.data.domain", "org.springframework.data.repository"),
+    "org.springframework.data/spring-data-redis": ("org.springframework.data.redis",),
     "org.yaml/snakeyaml": ("org.yaml.snakeyaml",),
     "com.fasterxml.jackson.core/jackson-databind": ("com.fasterxml.jackson.databind",),
     "com.fasterxml.jackson.core/jackson-core": ("com.fasterxml.jackson.core",),
@@ -173,6 +197,25 @@ def _parse_pom_scopes(root: Path) -> dict[str, str]:
     return scopes
 
 
+_UMBRELLA_MAVEN_GROUPS = {
+    "org.apache.commons",
+    "org.springframework",
+    "org.springframework.boot",
+    "org.springframework.data",
+    "org.springframework.cloud",
+    "org.springframework.security",
+    "org.apache.httpcomponents",
+    "org.apache.httpcomponents.client5",
+    "com.fasterxml.jackson.core",
+    "com.fasterxml.jackson.datatype",
+    "com.fasterxml.jackson.dataformat",
+    "io.netty",
+    "org.eclipse.jetty",
+    "jakarta.servlet",
+    "javax.servlet",
+}
+
+
 def _java_package_prefixes(group: str, artifact: str) -> tuple[str, ...]:
     """Derive plausible Java package prefixes for a Maven groupId/artifactId."""
     ga = f"{group}/{artifact}"
@@ -184,7 +227,11 @@ def _java_package_prefixes(group: str, artifact: str) -> tuple[str, ...]:
         art_parts = [p for p in clean_art.split(".") if p and p not in {"java", "core", "api", "impl", "starter", "spring", "boot", "client", "common", "commons"}]
         if art_parts and not group.lower().endswith("." + art_parts[0]):
             prefixes.append(f"{group}.{art_parts[0]}")
-        prefixes.append(group)
+        # Never fall back to a broad umbrella groupId (e.g. org.apache.commons)
+        # when an artifact-specific subpackage exists, otherwise imports of
+        # commons-lang3 falsely match commons-compress / commons-pool2 / commons-math3.
+        if not prefixes or group.lower() not in _UMBRELLA_MAVEN_GROUPS:
+            prefixes.append(group)
     else:
         clean_art = re.sub(r"[^a-z0-9]+", ".", artifact.lower()).strip(".")
         if clean_art:

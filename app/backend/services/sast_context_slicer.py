@@ -326,6 +326,47 @@ def slice_brace_language_context(source: str, lines: list[str], anchor_line: int
             cls_head_end = min(cls_head_end, max(cls_open, func_block[0] - 1))
         selected.update(_clamp_range(cls_start, cls_head_end, total))
 
+    # For Java entity/DTO classes: pair field declaration <-> getter/setter with annotations
+    # so blue-team reviewers checking serialization exposure (e.g. SysUser.password / getPassword)
+    # see both the field annotations and getter/setter annotations together.
+    if suffix == ".java":
+        anchor_text = lines[anchor_line - 1] if 1 <= anchor_line <= total else ""
+        # Case A: anchor is on a field declaration -> find matching getXxx / isXxx / setXxx
+        field_m = re.match(
+            r"^\s*(?:private|protected|public)\s+(?:static\s+)?(?:final\s+)?[\w.<>\[\]?,\s]+\s+([a-z][A-Za-z0-9_]*)\s*(?:=|;)",
+            anchor_text,
+        )
+        # Case B: anchor is inside a getter/setter method -> find matching field declaration
+        accessor_field: str | None = None
+        if func_block is not None:
+            sig_line = lines[func_block[0] - 1]
+            acc_m = re.search(r"\b(?:get|set|is)([A-Z][A-Za-z0-9_]*)\s*\(", sig_line)
+            if acc_m:
+                raw_name = acc_m.group(1)
+                accessor_field = raw_name[0].lower() + raw_name[1:]
+
+        if field_m:
+            fname = field_m.group(1)
+            cap = fname[0].upper() + fname[1:]
+            # Include leading annotations above the field itself
+            selected.update(_clamp_range(_walk_up_annotations_and_sig(lines, anchor_line), anchor_line, total))
+            acc_pat = re.compile(rf"\b(?:get|set|is){re.escape(cap)}\s*\(")
+            for ln, text in enumerate(lines, 1):
+                if acc_pat.search(text) and "{" in (text + (lines[ln] if ln < total else "")):
+                    open_ln = ln if "{" in text else ln + 1
+                    start_ln = _walk_up_annotations_and_sig(lines, open_ln)
+                    selected.update(_clamp_range(start_ln, min(total, open_ln + 5), total))
+                    break
+        elif accessor_field:
+            fld_pat = re.compile(
+                rf"^\s*(?:private|protected|public)\s+(?:static\s+)?(?:final\s+)?[\w.<>\[\]?,\s]+\s+{re.escape(accessor_field)}\s*(?:=|;)"
+            )
+            for ln, text in enumerate(lines, 1):
+                if fld_pat.match(text):
+                    start_ln = _walk_up_annotations_and_sig(lines, ln)
+                    selected.update(_clamp_range(start_ln, ln, total))
+                    break
+
     # For JS/TS Express/Fastify/Koa files, include file-level auth/global middleware lines
     if suffix in _JS_TS_SUFFIXES:
         mw_added = 0
@@ -339,12 +380,72 @@ def slice_brace_language_context(source: str, lines: list[str], anchor_line: int
     return sorted(selected)
 
 
+_XML_BLOCK_OPEN_RE = re.compile(
+    r"<\s*(select|insert|update|delete|resultMap|sql|bean|http|intercept-url|filter-mapping)\b([^>]*)(/?)>",
+    re.IGNORECASE,
+)
+_XML_MAPPER_HEADER_RE = re.compile(r"<\s*(?:mapper|beans|configuration)\b", re.IGNORECASE)
+
+
+def slice_xml_context(source: str, lines: list[str], anchor_line: int) -> list[int]:
+    """Return enclosing XML statement/resultMap block lines (e.g. MyBatis <select id=...>)."""
+    total = len(lines)
+    if not (1 <= anchor_line <= total):
+        return []
+
+    selected: set[int] = {anchor_line}
+    # Always include top-level <mapper namespace="..."> header if present in first 15 lines
+    for ln in range(1, min(total, 15) + 1):
+        if _XML_MAPPER_HEADER_RE.search(lines[ln - 1]):
+            selected.add(ln)
+            break
+
+    # Scan for enclosing MyBatis / Spring XML block containing anchor_line
+    stack: list[tuple[str, int]] = []
+    enclosing: tuple[int, int] | None = None
+    for ln, text in enumerate(lines, 1):
+        for m in _XML_BLOCK_OPEN_RE.finditer(text):
+            tag = m.group(1).lower()
+            self_closing = bool(m.group(3)) or f"</{tag}>" in text[m.end():].lower()
+            if self_closing:
+                if ln == anchor_line:
+                    enclosing = (ln, ln)
+            else:
+                stack.append((tag, ln))
+        # Check closing tags
+        for cm in re.finditer(r"</\s*(select|insert|update|delete|resultMap|sql|bean|http|intercept-url|filter-mapping)\s*>", text, re.IGNORECASE):
+            ctag = cm.group(1).lower()
+            for s_idx in range(len(stack) - 1, -1, -1):
+                if stack[s_idx][0] == ctag:
+                    _, open_ln = stack.pop(s_idx)
+                    if open_ln <= anchor_line <= ln:
+                        if enclosing is None or (ln - open_ln) < (enclosing[1] - enclosing[0]):
+                            enclosing = (open_ln, ln)
+                    break
+
+    if enclosing is not None:
+        open_ln, close_ln = enclosing
+        if close_ln - open_ln + 1 <= SHORT_FUNCTION_MAX_LINES:
+            selected.update(_clamp_range(open_ln, close_ln, total))
+        else:
+            selected.update(_clamp_range(open_ln, min(close_ln, open_ln + 12), total))
+            selected.update(_clamp_range(max(open_ln, anchor_line - ANCHOR_LOCAL_RADIUS),
+                                         min(close_ln, anchor_line + ANCHOR_LOCAL_RADIUS), total))
+            selected.add(close_ln)
+    else:
+        selected.update(_clamp_range(anchor_line - FALLBACK_RADIUS, anchor_line + FALLBACK_RADIUS, total))
+
+    return sorted(selected)
+
+
 def _slice_file_lines(path: Path, source: str, lines: list[str], anchor_line: int) -> list[int]:
     suffix = path.suffix.lower()
     if suffix == ".py":
         return slice_python_context(source, lines, anchor_line)
     if suffix in _BRACE_SUFFIXES:
         return slice_brace_language_context(source, lines, anchor_line, suffix)
+    if suffix == ".xml":
+        return slice_xml_context(source, lines, anchor_line)
     return list(_clamp_range(anchor_line - FALLBACK_RADIUS, anchor_line + FALLBACK_RADIUS, len(lines)))
 
 

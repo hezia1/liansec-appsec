@@ -432,6 +432,7 @@ async def independent_review(
             pending = list(batch)
             split_children = []
             rate_limit_retries = 0
+            timeout_retries = 0
             attempt = 0
             while attempt < 2 and pending:
                 if fatal_auth_event.is_set():
@@ -497,11 +498,19 @@ async def independent_review(
                     payload = envelope.get("structured_output")
                     rows = payload.get("reviews") if isinstance(payload, dict) else None
                 except (TimeoutExpired, asyncio.TimeoutError):
-                    for item in pending:
-                        reviews[item["id"]]["reason"] = "独立复核调用超时。"
                     if can_split and len(pending) > 1:
+                        for item in pending:
+                            reviews[item["id"]]["reason"] = "独立复核调用超时。"
                         middle = len(pending) // 2
                         split_children = [pending[:middle], pending[middle:]]
+                        break
+                    # Automatically retry a single timed-out finding once before marking 待复核
+                    if len(pending) == 1 and timeout_retries < 1 and (deadline is None or deadline > time.monotonic()):
+                        timeout_retries += 1
+                        await asyncio.sleep(2.0)
+                        continue
+                    for item in pending:
+                        reviews[item["id"]]["reason"] = "独立复核调用超时。"
                     break
                 except OSError:
                     for item in pending:

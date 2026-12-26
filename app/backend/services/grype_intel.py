@@ -446,10 +446,150 @@ def deterministic_pre_triage(vuln_summary: dict[str, Any]) -> tuple[str, str] | 
     return None
 
 
+_ADVISORY_RANGE_RE = re.compile(
+    r"\bfrom\s+(\d+(?:\.\d+){1,3})\s+(?:through|to|until|before)\s+(\d+(?:\.\d+){1,3})\b",
+    re.IGNORECASE,
+)
+_WINDOWS_ONLY_RE = re.compile(
+    r"(?:\bwindows\s+installer\b|\bonly\s+(?:affects?|applies?\s+to)\s+(?:microsoft\s+)?windows\b|"
+    r"\bon\s+(?:microsoft\s+)?windows\s+only\b|\bwindows[-\s]+only\b|\bnsis\s+installer\b|"
+    r"\bwindows\s+service\s+installer\b|\bwhen\s+running\s+on\s+(?:microsoft\s+)?windows\b)",
+    re.IGNORECASE,
+)
+_WEBFLUX_ONLY_RE = re.compile(
+    r"(?:\bspring\s+webflux\b|\bwebflux\s+applications?\b|\brouterfunctions?\b.*?\bwebflux\b|"
+    r"\bwebflux\b.*?\brouterfunctions?\b|\breactive\s+webflux\b)",
+    re.IGNORECASE,
+)
+_MVC_ALSO_MENTIONED_RE = re.compile(
+    r"(?:\bspring\s+webmvc\b|\bspring\s+mvc\b|\bservlet\s+stack\b)",
+    re.IGNORECASE,
+)
+
+
+def _parse_numeric_version(ver: str | None) -> tuple[int, ...] | None:
+    if not ver:
+        return None
+    m = re.match(r"^\s*v?(\d+(?:\.\d+){1,3})", str(ver).strip())
+    if not m:
+        return None
+    try:
+        return tuple(int(part) for part in m.group(1).split("."))
+    except ValueError:
+        return None
+
+
+def _compare_version_tuples(a: tuple[int, ...], b: tuple[int, ...]) -> int:
+    max_len = max(len(a), len(b))
+    pa = a + (0,) * (max_len - len(a))
+    pb = b + (0,) * (max_len - len(b))
+    return -1 if pa < pb else (1 if pa > pb else 0)
+
+
+def is_nvd_advisory_version_false_positive(
+    pkg_version: str | None,
+    raw_match: str | dict[str, Any] | None,
+) -> tuple[bool, str | None]:
+    """Detect upstream NVD CPE range typos contradicted by the advisory's own prose.
+
+    Example: CVE-2026-32990 (Apache Tomcat) states "from 9.0.113 through 9.0.115"
+    in its official description, while NVD CPE accidentally encoded ">= 9.0.13, < 9.0.116",
+    falsely matching 9.0.102.
+
+    Zero-false-negative guards:
+    - Applies ONLY to NVD-sourced matches (never overrides ecosystem GHSA/OSV matches).
+    - Requires explicit numeric "from A through/before B" bounds in the description for
+      the exact same (major, minor) branch as ``pkg_version``.
+    - Returns True ONLY when ``pkg_version`` is strictly outside ALL parsed ranges in
+      the description (specifically below the branch's lower bound or above its upper bound).
+    """
+    installed = _parse_numeric_version(pkg_version)
+    if installed is None or len(installed) < 3:
+        return False, None
+
+    match = _as_dict(raw_match)
+    vuln = match.get("vulnerability") if isinstance(match.get("vulnerability"), dict) else {}
+    namespace = str(vuln.get("namespace") or "").lower()
+    data_source = str(vuln.get("dataSource") or "").lower()
+    if not (namespace.startswith("nvd:") or "nvd.nist.gov" in data_source):
+        return False, None
+
+    desc = str(vuln.get("description") or "")
+    if not desc:
+        return False, None
+
+    parsed_ranges: list[tuple[tuple[int, ...], tuple[int, ...], bool]] = []
+    for m in _ADVISORY_RANGE_RE.finditer(desc):
+        lo = _parse_numeric_version(m.group(1))
+        hi = _parse_numeric_version(m.group(2))
+        if lo is None or hi is None or _compare_version_tuples(lo, hi) > 0:
+            continue
+        inclusive_hi = "before" not in m.group(0).lower() and "until" not in m.group(0).lower()
+        parsed_ranges.append((lo, hi, inclusive_hi))
+
+    if not parsed_ranges:
+        return False, None
+
+    # Require at least one explicit range matching the exact same (major, minor) branch
+    same_branch = [r for r in parsed_ranges if r[0][:2] == installed[:2] and r[1][:2] == installed[:2]]
+    if not same_branch:
+        return False, None
+
+    # If installed falls inside ANY parsed range, it is a valid match
+    for lo, hi, inclusive_hi in parsed_ranges:
+        cmp_lo = _compare_version_tuples(installed, lo)
+        cmp_hi = _compare_version_tuples(installed, hi)
+        if cmp_lo >= 0 and (cmp_hi <= 0 if inclusive_hi else cmp_hi < 0):
+            return False, None
+
+    branch_bounds = ", ".join(
+        f"{'.'.join(map(str, lo))}–{'.'.join(map(str, hi))}"
+        for lo, hi, _ in same_branch
+    )
+    return (
+        True,
+        f"NVD 范围与公告正文冲突：安装版本 {pkg_version} 不在公告明确范围（{branch_bounds}）内",
+    )
+
+
+def detect_inapplicable_context(
+    vuln_summary: dict[str, Any],
+    sbom_component_names: set[str] | None = None,
+) -> tuple[bool, str | None]:
+    """Identify high-confidence platform/architecture inapplicability for SCA triage.
+
+    Allows AI downgrade (and relaxes the core-component P0/P1 floor) ONLY when:
+    - Not in CISA KEV and no affected symbol call-site hit; AND
+    - Either (a) advisory explicitly restricts impact to Windows installer/Windows-only
+      runtime, OR (b) advisory explicitly targets Spring WebFlux (without Spring MVC)
+      while the project SBOM positively shows Spring MVC and no WebFlux dependency.
+    """
+    desc = str(vuln_summary.get("description") or "")
+    title = str(vuln_summary.get("title") or "")
+    text = f"{title}\n{desc}"
+    if not text.strip():
+        return False, None
+
+    if _WINDOWS_ONLY_RE.search(text):
+        return True, "公告明确限定仅影响 Windows 安装器或 Windows 专属环境"
+
+    if _WEBFLUX_ONLY_RE.search(text) and not _MVC_ALSO_MENTIONED_RE.search(text):
+        if sbom_component_names:
+            lower_names = {str(n).lower() for n in sbom_component_names if n}
+            has_mvc = any("spring-webmvc" in n or "spring-boot-starter-web" == n.rsplit("/", 1)[-1] for n in lower_names)
+            has_webflux = any("webflux" in n or "reactor-netty" in n for n in lower_names)
+            if has_mvc and not has_webflux:
+                return True, "公告限定于 Spring WebFlux 响应式栈，而本项目 SBOM 为 Spring MVC 且未引入 spring-webflux"
+
+    return False, None
+
+
 def enforce_zero_fn_guardrail(
     vuln_summary: dict[str, Any],
     priority: str,
     reason: str,
+    *,
+    sbom_component_names: set[str] | None = None,
 ) -> tuple[str, str, bool]:
     """Hard code-level zero-false-negative floor applied after LLM triage.
 
@@ -475,6 +615,10 @@ def enforce_zero_fn_guardrail(
     is_direct = source_ev.get("is_direct") is True
     is_core = is_core_runtime_package(package, purl)
     in_kev = intel.get("in_kev") is True
+    inapplicable, _inapplicable_reason = detect_inapplicable_context(
+        vuln_summary,
+        sbom_component_names=sbom_component_names,
+    )
 
     floor: str | None = None
     floor_reasons: list[str] = []
@@ -491,10 +635,14 @@ def enforce_zero_fn_guardrail(
         floor_reasons.append("源码调用点命中公告受影响符号")
 
     if severity in {"CRITICAL", "HIGH"}:
+        # When platform/architecture is positively inapplicable (e.g. Windows installer or
+        # WebFlux-only CVE in a Spring MVC app) and not KEV/symbol-called, allow AI downgrade.
+        if inapplicable and not in_kev and not affected_symbol_called:
+            pass
         # When AST call-site analysis positively proves ONLY safe alternative APIs
         # are called (e.g. yaml.safe_load only) and CVE is not in KEV, allow LLM
         # conservative downgrade to P2 (never P3) instead of pinning to P0/P1.
-        if safe_alt_only and not in_kev:
+        elif safe_alt_only and not in_kev:
             if floor is None or _PRIORITY_RANK["P2"] < _PRIORITY_RANK[floor]:
                 floor = "P2"
                 floor_reasons.append("静态调用仅见安全替代 API（运行时未验，最低保留 P2）")

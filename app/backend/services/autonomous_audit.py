@@ -457,6 +457,125 @@ def build_semgrep_fallback_findings(workspace_dir, existing_findings, semgrep_hi
     return fallback_findings, fallback_reviews
 
 
+_CONFIG_FILE_SUFFIXES = (".yml", ".yaml", ".properties", ".env", ".ini", ".conf", ".toml")
+_CWE_ROOT_FAMILIES = {
+    "CWE-798": "hardcoded_secret",
+    "CWE-259": "hardcoded_secret",
+    "CWE-312": "hardcoded_secret",
+    "CWE-321": "hardcoded_secret",
+    "CWE-522": "hardcoded_secret",
+    "CWE-256": "hardcoded_secret",
+    "CWE-89": "sqli",
+    "CWE-79": "xss",
+    "CWE-918": "ssrf",
+    "CWE-78": "cmdi",
+    "CWE-77": "cmdi",
+    "CWE-88": "cmdi",
+    "CWE-22": "path_traversal",
+    "CWE-23": "path_traversal",
+    "CWE-639": "authz",
+    "CWE-862": "authz",
+    "CWE-863": "authz",
+    "CWE-285": "authz",
+}
+_SEV_RANK = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3, "INFO": 4, "INFORMATIONAL": 4}
+
+
+def _finding_cwe_family(finding: dict) -> str | None:
+    raw = str(finding.get("cwe_id") or "").strip().upper()
+    if not raw:
+        cwe_list = finding.get("cwe_ids")
+        if isinstance(cwe_list, list) and cwe_list:
+            raw = str(cwe_list[0]).strip().upper()
+    if not raw:
+        return None
+    return _CWE_ROOT_FAMILIES.get(raw, raw)
+
+
+def _merge_two_findings(primary: dict, secondary: dict) -> dict:
+    """Fold ``secondary`` evidence into ``primary`` without losing anchors or claims."""
+    merged = dict(primary)
+    p_anchors = list(primary.get("source_anchors") or [])
+    seen_a = {(a.get("file"), a.get("line"), a.get("role")) for a in p_anchors if isinstance(a, dict)}
+    for a in (secondary.get("source_anchors") or []):
+        if isinstance(a, dict):
+            k = (a.get("file"), a.get("line"), a.get("role"))
+            if k not in seen_a and len(p_anchors) < 16:
+                seen_a.add(k)
+                p_anchors.append(a)
+    if p_anchors:
+        merged["source_anchors"] = p_anchors
+
+    p_claims = list(primary.get("supporting_claims") or [])
+    for c in (secondary.get("supporting_claims") or []):
+        if isinstance(c, str) and c.strip() and c not in p_claims and len(p_claims) < 8:
+            p_claims.append(c)
+    if p_claims:
+        merged["supporting_claims"] = p_claims
+
+    sec_line = secondary.get("line_number") or secondary.get("line")
+    sec_title = str(secondary.get("title") or "").strip()
+    if sec_title and sec_title != str(primary.get("title") or "").strip():
+        note = f"\n\n[合并同文件同根因发现 (line {sec_line})]: {sec_title}"
+        desc = str(merged.get("description") or "")
+        if sec_title not in desc:
+            merged["description"] = (desc + note).strip()
+    return merged
+
+
+def merge_overlapping_findings(findings_list: list[dict]) -> list[dict]:
+    """Consolidate overlapping same-file findings sharing the same root-cause CWE family.
+
+    - Within 15 lines in the same file + same CWE family -> merge into highest-severity entry.
+    - On configuration files (.yml/.yaml/.properties/.env/.ini/.conf/.toml), multiple
+      hardcoded-secret findings in the exact same config file -> merge into one root-cause entry.
+    """
+    from backend.services.result_parser import normalize_finding
+
+    if len(findings_list) <= 1:
+        return list(findings_list)
+
+    ordered = sorted(
+        findings_list,
+        key=lambda f: (
+            _SEV_RANK.get(str(normalize_finding(f).get("severity") or "LOW").upper(), 4),
+            -len(f.get("source_anchors") or []),
+            str(normalize_finding(f).get("file_path") or ""),
+            int(normalize_finding(f).get("line_number") or 0),
+        ),
+    )
+    kept: list[dict] = []
+    kept_meta: list[tuple[str, int, str | None, bool, str]] = []
+
+    for item in ordered:
+        if item.get("fallback_source") == "semgrep":
+            kept.append(item)
+            kept_meta.append(("", 0, None, False, "semgrep"))
+            continue
+        norm = normalize_finding(item)
+        fpath = str(norm.get("file_path") or "").strip()
+        line_no = int(norm.get("line_number") or 0)
+        fam = _finding_cwe_family(norm)
+        is_cfg = fpath.lower().endswith(_CONFIG_FILE_SUFFIXES)
+        src = str(norm.get("source") or "ai")
+
+        merged_idx: int | None = None
+        if fpath and fam:
+            for idx, (kf, kl, kfam, kcfg, ksrc) in enumerate(kept_meta):
+                if ksrc != src or kf != fpath or kfam != fam:
+                    continue
+                if abs(line_no - kl) <= 15 or (is_cfg and kcfg and fam == "hardcoded_secret"):
+                    merged_idx = idx
+                    break
+        if merged_idx is not None:
+            kept[merged_idx] = _merge_two_findings(kept[merged_idx], item)
+        else:
+            kept.append(item)
+            kept_meta.append((fpath, line_no, fam, is_cfg, src))
+
+    return kept
+
+
 def _audit_result(s, findings, meta, diagnostics, reason, candidate_status='', *, fallback_used=False):
     result = {'findings': list(findings.values()), 'summary': s._summarize_findings(list(findings.values())),
               'scan_meta': meta, 'rounds_used': sum('returncode' in item for item in diagnostics),
@@ -536,6 +655,11 @@ async def run_autonomous_audit(workspace_dir, target_files=None, skill_name=None
 
     async def review_findings(reason, session_deadline):
         if findings:
+            merged_list = merge_overlapping_findings(list(findings.values()))
+            if len(merged_list) < len(findings):
+                findings.clear()
+                for mf in merged_list:
+                    findings[s._dedup_key(mf)] = mf
             from backend.services.sast_evidence import (
                 _validated_graph_builder,
                 call_edges,

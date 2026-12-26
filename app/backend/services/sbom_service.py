@@ -2865,10 +2865,51 @@ def ingest_grype_findings_into_sbom(
     severity_counts = {"CRITICAL": 0, "HIGH": 0, "MEDIUM": 0, "LOW": 0}
     seen = {}
     ingest_diag["severity_conflicts"] = 0
+    ingest_diag["filtered_nvd_version_mismatches"] = 0
 
-    # Highest reported severity first. Ties are stable across plugin output order.
+    from backend.services.grype_intel import is_nvd_advisory_version_false_positive
+
+    def _source_priority(row: dict) -> int:
+        """Prefer ecosystem-specific GHSA/OSV advisories over generic NVD CPE matches."""
+        raw_m = json_object(row.get("raw_json"))
+        v_obj = raw_m.get("vulnerability") if isinstance(raw_m.get("vulnerability"), dict) else {}
+        ns = str(v_obj.get("namespace") or "").lower()
+        ds = str(v_obj.get("dataSource") or "").lower()
+        adv = str(row.get("advisory_id") or v_obj.get("id") or "").upper()
+        if ns.startswith("github:") or "github.com/advisories" in ds or adv.startswith("GHSA-"):
+            return 0
+        if not (ns.startswith("nvd:") or "nvd.nist.gov" in ds):
+            return 1
+        return 2
+
+    def _source_label(match_obj: dict, adv_id: str | None) -> str:
+        v_obj = match_obj.get("vulnerability") if isinstance(match_obj.get("vulnerability"), dict) else {}
+        ns = str(v_obj.get("namespace") or "").lower()
+        ds = str(v_obj.get("dataSource") or "").lower()
+        if ns.startswith("github:") or "github.com/advisories" in ds or str(adv_id or "").upper().startswith("GHSA-"):
+            return "GHSA"
+        if ns.startswith("nvd:") or "nvd.nist.gov" in ds:
+            return "NVD"
+        return ns or "other"
+
+    def _component_family_key(comp_obj) -> tuple:
+        """Group sibling Maven artifacts sharing the same (groupId, version) so one CVE
+        does not double-count across e.g. tomcat-embed-core + tomcat-embed-websocket
+        or spring-security-core + spring-security-web."""
+        purl_str = str(getattr(comp_obj, "purl", "") or "")
+        ver = str(getattr(comp_obj, "version", "") or "").strip().lower()
+        if purl_str.startswith("pkg:maven/"):
+            body = purl_str[len("pkg:maven/"):].split("@", 1)[0].split("?", 1)[0]
+            if "/" in body:
+                group_id = body.split("/", 1)[0].strip().lower()
+                if group_id:
+                    return ("maven", group_id, ver)
+        return ("comp", getattr(comp_obj, "id", None))
+
+    # Ecosystem-specific GHSA advisories first, then highest reported severity.
+    # Ties are stable across plugin output order.
     for finding in sorted(raw_findings, key=lambda row: (
-        severity_order(row.get("severity")), json.dumps(row, sort_keys=True, default=str)
+        _source_priority(row), severity_order(row.get("severity")), json.dumps(row, sort_keys=True, default=str)
     )):
         match_data = json_object(finding.get("raw_json"))
         raw_json_str = json.dumps(match_data)
@@ -2914,25 +2955,60 @@ def ingest_grype_findings_into_sbom(
                 "reason": "before_reviewed_start",
             })
             continue
+        nvd_fp, nvd_fp_reason = is_nvd_advisory_version_false_positive(comp.version or pkg_version, match_data)
+        if nvd_fp:
+            ingest_diag["filtered_nvd_version_mismatches"] += 1
+            _append_diag_example("nvd_version_mismatch_examples", {
+                "purl": comp.purl,
+                "package": comp.name,
+                "version": comp.version or pkg_version,
+                "cve_id": cve_id,
+                "reason": nvd_fp_reason,
+            })
+            continue
         if (comp.version_is_dynamic and comp.version_source == "csproj"
                 and (comp.purl or "").startswith("pkg:nuget/")):
             pending = ingest_diag.setdefault("pending_restore", {})
             pending.setdefault(comp.purl, {})[cve_id] = advisory_id
             continue
 
-        # Deduplicate: skip if already seen for this component
-        dedup_key = (sbom_id, comp.id, cve_id)
+        # Deduplicate across both exact component AND sibling Maven artifacts in the
+        # same (groupId, version) family for the same CVE (preferring GHSA rating as
+        # primary while preserving cross-source ratings, affected sibling artifacts,
+        # and NVD threat intel such as EPSS/KEV/CVSS).
+        family_key = _component_family_key(comp)
+        dedup_key = (sbom_id, family_key, cve_id)
         severity = (finding.get("severity") or "UNKNOWN").upper()
+        src_tag = _source_label(match_data, advisory_id)
+        comp_label = f"{comp.name}@{comp.version}" if comp.version else comp.name
         if dedup_key in seen:
             primary = seen[dedup_key]
+            raw = json_object(primary.raw_match)
+            affected = raw.setdefault("liansec_affected_components", [])
+            if comp_label and comp_label not in affected:
+                affected.append(comp_label)
+            src_ratings = raw.setdefault("liansec_source_ratings", [])
+            rating_entry = {"source": src_tag, "severity": severity, "component": comp_label}
+            if rating_entry not in src_ratings:
+                src_ratings.append(rating_entry)
             if primary.severity != severity:
-                raw = json_object(primary.raw_match)
                 if "liansec_severities" not in raw:
                     ingest_diag["severity_conflicts"] += 1
                 ratings = raw.setdefault("liansec_severities", [primary.severity])
                 if severity not in ratings:
                     ratings.append(severity)
-                primary.raw_match = json.dumps(raw)
+            # Preserve EPSS / KEV / CVSS from merged duplicate (e.g. NVD merged into GHSA)
+            if isinstance(vuln, dict) and (vuln.get("epss") or vuln.get("knownExploited") or vuln.get("cvss")):
+                rel_list = raw.setdefault("relatedVulnerabilities", [])
+                if isinstance(rel_list, list):
+                    rel_list.append({
+                        k: vuln[k] for k in ("id", "dataSource", "namespace", "severity", "cvss", "epss", "knownExploited", "cwes")
+                        if k in vuln
+                    })
+            if not primary.fix_versions and vuln.get("fix", {}).get("versions"):
+                primary.fix_versions = json.dumps(vuln["fix"]["versions"])
+                primary.fix_state = "fixed"
+            primary.raw_match = json.dumps(raw)
             ingest_diag["skipped_duplicate"] += 1
             _append_diag_example(
                 "duplicate_examples",
@@ -2941,9 +3017,14 @@ def ingest_grype_findings_into_sbom(
                     "package": comp.name,
                     "version": comp.version or "",
                     "cve_id": cve_id,
+                    "source": src_tag,
                 },
             )
             continue
+        # Seed initial source rating & affected component metadata on primary match
+        match_data.setdefault("liansec_affected_components", [comp_label])
+        match_data.setdefault("liansec_source_ratings", [{"source": src_tag, "severity": severity, "component": comp_label}])
+        raw_json_str = json.dumps(match_data)
         fix_versions = vuln.get("fix", {}).get("versions", [])
         fix_state = "fixed" if fix_versions else "not-fixed"
 
