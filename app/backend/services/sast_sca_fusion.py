@@ -17,15 +17,23 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import tomllib
 from pathlib import Path
 from typing import Any
 
+from backend.services.audit_inventory import SKIP as _WALK_SKIP
 from backend.services.grype_intel import is_core_runtime_package
 from backend.services.sast_arch_profile import build_architecture_profile
 
 logger = logging.getLogger(__name__)
+
+_MAX_LOCKFILE_BYTES = 10 * 1024 * 1024
+_MAX_MANIFEST_BYTES = 2 * 1024 * 1024
+_MANIFEST_SKIP_DIRS = set(_WALK_SKIP) | {
+    "test", "tests", "__tests__", "spec", "specs", "fixtures", "example", "examples",
+}
 
 _SECURITY_RELEVANT_EXTRA_TOKENS = (
     "oauth", "oidc", "saml", "keycloak", "passport", "helmet", "cors", "csurf",
@@ -48,8 +56,171 @@ def _is_sast_relevant_package(name: str | None, purl: str | None = None) -> bool
     return any(tok in haystack for tok in _SECURITY_RELEVANT_EXTRA_TOKENS)
 
 
+def _iter_manifest_paths(root: Path, filename: str, *, max_depth: int = 2, max_files: int = 4) -> list[Path]:
+    """Return bounded, root-first manifest paths (skipping symlinks and non-prod dirs)."""
+    results: list[Path] = []
+    root_candidate = root / filename
+    if root_candidate.is_file() and not root_candidate.is_symlink():
+        results.append(root_candidate)
+        if len(results) >= max_files:
+            return results
+
+    for current, dirs, files in os.walk(root):
+        cur_path = Path(current)
+        try:
+            rel_parts = cur_path.relative_to(root).parts
+        except ValueError:
+            dirs[:] = []
+            continue
+        depth = len(rel_parts)
+        if depth >= max_depth:
+            dirs[:] = []
+        else:
+            dirs[:] = sorted(
+                d for d in dirs
+                if d.lower() not in _MANIFEST_SKIP_DIRS
+                and not d.startswith(".")
+                and not (cur_path / d).is_symlink()
+            )
+        if depth == 0:
+            continue
+        if filename in files:
+            candidate = cur_path / filename
+            if candidate.is_file() and not candidate.is_symlink():
+                results.append(candidate)
+                if len(results) >= max_files:
+                    break
+    return results
+
+
+def _parse_package_lock_versions(lock_path: Path, add_fn) -> None:
+    """Extract exact locked npm versions from package-lock.json (v1/v2/v3)."""
+    try:
+        if lock_path.stat().st_size > _MAX_LOCKFILE_BYTES:
+            return
+        data = json.loads(lock_path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return
+    if not isinstance(data, dict):
+        return
+
+    packages = data.get("packages")
+    if isinstance(packages, dict) and packages:
+        root_meta = packages.get("") if isinstance(packages.get(""), dict) else {}
+        direct_names = set()
+        for sec in ("dependencies", "peerDependencies"):
+            if isinstance(root_meta.get(sec), dict):
+                direct_names.update(str(k) for k in root_meta[sec].keys())
+
+        direct_rows: list[tuple[str, str]] = []
+        transitive_rows: list[tuple[str, str]] = []
+        for pkg_key, meta in packages.items():
+            if not pkg_key or not isinstance(meta, dict):
+                continue
+            if meta.get("dev") is True and not meta.get("inBundle"):
+                continue
+            ver = str(meta.get("version") or "").strip()
+            if not ver:
+                continue
+            # Extract package name from last node_modules/ segment
+            if "node_modules/" in pkg_key:
+                name = pkg_key.rsplit("node_modules/", 1)[-1].strip("/")
+            else:
+                name = str(meta.get("name") or "").strip()
+            if not name:
+                continue
+            if name in direct_names:
+                direct_rows.append((name, ver))
+            else:
+                transitive_rows.append((name, ver))
+        for name, ver in direct_rows:
+            add_fn("npm", name, ver, True, is_direct=True)
+        for name, ver in transitive_rows:
+            add_fn("npm", name, ver, True, is_direct=False)
+        return
+
+    # Lockfile v1 fallback
+    deps = data.get("dependencies")
+    if isinstance(deps, dict):
+        for name, meta in deps.items():
+            if not isinstance(meta, dict) or meta.get("dev") is True:
+                continue
+            ver = str(meta.get("version") or "").strip()
+            if ver:
+                add_fn("npm", str(name), ver, True, is_direct=True)
+
+
+def _resolve_maven_props(raw_ver: str, props: dict[str, str]) -> str:
+    """Resolve up to 2 rounds of Maven ${property} references."""
+    ver = raw_ver.strip()
+    for _ in range(2):
+        if "${" not in ver:
+            break
+        replaced = re.sub(
+            r"\$\{([A-Za-z0-9_.-]+)\}",
+            lambda m: props.get(m.group(1), m.group(0)),
+            ver,
+        )
+        if replaced == ver:
+            break
+        ver = replaced
+    return ver
+
+
+def _parse_pom_versions(pom_path: Path, add_fn) -> None:
+    """Extract Maven dependency versions with <properties> & <parent> resolution."""
+    try:
+        if pom_path.stat().st_size > _MAX_MANIFEST_BYTES:
+            return
+        raw_text = pom_path.read_text(encoding="utf-8-sig", errors="replace")
+    except OSError:
+        return
+    text = re.sub(r"<!--.*?-->", "", raw_text, flags=re.S)
+
+    props: dict[str, str] = {}
+    pm = re.search(r"<properties\b[^>]*>(.*?)</properties>", text, flags=re.S)
+    if pm:
+        for k, v in re.findall(r"<([A-Za-z0-9_.-]+)>\s*([^<]+?)\s*</\1>", pm.group(1)):
+            props[k.strip()] = v.strip()
+
+    # Extract <parent> version (e.g. spring-boot-starter-parent)
+    parent_m = re.search(r"<parent\b[^>]*>(.*?)</parent>", text, flags=re.S)
+    if parent_m:
+        pblock = parent_m.group(1)
+        pam = re.search(r"<artifactId>\s*([^<]+?)\s*</artifactId>", pblock)
+        pvm = re.search(r"<version>\s*([^<]+?)\s*</version>", pblock)
+        if pvm:
+            pver = pvm.group(1).strip()
+            props.setdefault("project.parent.version", pver)
+            if pam:
+                add_fn("maven", pam.group(1).strip(), pver, not pver.startswith("${"), is_direct=True)
+
+    # Top-level project version (outside <parent> / <dependencies>)
+    no_blocks = re.sub(r"<(?:parent|dependencies|dependencyManagement|build|profiles)\b[^>]*>.*?</(?:parent|dependencies|dependencyManagement|build|profiles)>", "", text, flags=re.S)
+    proj_vm = re.search(r"<version>\s*([^<]+?)\s*</version>", no_blocks)
+    if proj_vm:
+        props.setdefault("project.version", proj_vm.group(1).strip())
+
+    # Skip <dependencyManagement> when scanning actual <dependencies>, or parse after
+    for block in re.findall(r"<dependency\b[^>]*>(.*?)</dependency>", text, flags=re.S):
+        sm = re.search(r"<scope>\s*([^<]+?)\s*</scope>", block)
+        if sm and sm.group(1).strip().lower() in ("test", "provided"):
+            continue
+        am = re.search(r"<artifactId>\s*([^<]+?)\s*</artifactId>", block)
+        if not am:
+            continue
+        vm = re.search(r"<version>\s*([^<]+?)\s*</version>", block)
+        if vm:
+            ver = _resolve_maven_props(vm.group(1), props)
+            locked = bool(ver) and not ver.startswith("${") and "${" not in ver
+        else:
+            ver = "managed"
+            locked = False
+        add_fn("maven", am.group(1).strip(), ver, locked, is_direct=True)
+
+
 def _extract_manifest_versions_fallback(workspace_dir: str | Path | None) -> list[dict[str, Any]]:
-    """Lightweight offline manifest fallback when no SBOM exists yet."""
+    """Lightweight offline manifest & lockfile fallback when no SBOM exists yet."""
     if not workspace_dir:
         return []
     root = Path(workspace_dir).resolve()
@@ -59,7 +230,7 @@ def _extract_manifest_versions_fallback(workspace_dir: str | Path | None) -> lis
     found: list[dict[str, Any]] = []
     seen: set[str] = set()
 
-    def _add(eco: str, name: str, version: str, locked: bool) -> None:
+    def _add(eco: str, name: str, version: str, locked: bool, *, is_direct: bool = True) -> None:
         key = f"{eco}:{name.lower()}"
         if key in seen or not _is_sast_relevant_package(name):
             return
@@ -69,12 +240,17 @@ def _extract_manifest_versions_fallback(workspace_dir: str | Path | None) -> lis
             "name": name,
             "version": version or "unknown",
             "locked": locked,
+            "is_direct": is_direct,
         })
 
-    # 1. package.json (root)
-    pkg_json = root / "package.json"
-    if pkg_json.is_file() and not pkg_json.is_symlink():
+    # 1. npm: package-lock.json first (exact locked versions), then package.json fallback
+    for lock_path in _iter_manifest_paths(root, "package-lock.json"):
+        _parse_package_lock_versions(lock_path, _add)
+
+    for pkg_json in _iter_manifest_paths(root, "package.json"):
         try:
+            if pkg_json.stat().st_size > _MAX_MANIFEST_BYTES:
+                continue
             data = json.loads(pkg_json.read_text(encoding="utf-8-sig"))
             for section in ("dependencies", "peerDependencies"):
                 deps = data.get(section)
@@ -86,10 +262,11 @@ def _extract_manifest_versions_fallback(workspace_dir: str | Path | None) -> lis
         except (OSError, ValueError):
             pass
 
-    # 2. pyproject.toml / requirements.txt (root)
-    pyproject = root / "pyproject.toml"
-    if pyproject.is_file() and not pyproject.is_symlink():
+    # 2. Python: pyproject.toml / requirements.txt
+    for pyproject in _iter_manifest_paths(root, "pyproject.toml"):
         try:
+            if pyproject.stat().st_size > _MAX_MANIFEST_BYTES:
+                continue
             data = tomllib.loads(pyproject.read_text(encoding="utf-8-sig"))
             for spec in data.get("project", {}).get("dependencies") or []:
                 m = re.match(r"^\s*([A-Za-z0-9][\w.-]*)(?:\[[^\]]+\])?\s*(==\s*([\w.+-]+)|[~^>=<!,\s\d.*+-]+)?", str(spec))
@@ -101,9 +278,10 @@ def _extract_manifest_versions_fallback(workspace_dir: str | Path | None) -> lis
         except (OSError, ValueError):
             pass
 
-    req_txt = root / "requirements.txt"
-    if req_txt.is_file() and not req_txt.is_symlink():
+    for req_txt in _iter_manifest_paths(root, "requirements.txt"):
         try:
+            if req_txt.stat().st_size > _MAX_MANIFEST_BYTES:
+                continue
             for line in req_txt.read_text(encoding="utf-8-sig", errors="replace").splitlines():
                 line = line.split("#", 1)[0].strip()
                 if not line or line.startswith("-"):
@@ -117,26 +295,15 @@ def _extract_manifest_versions_fallback(workspace_dir: str | Path | None) -> lis
         except OSError:
             pass
 
-    # 3. pom.xml (root)
-    pom = root / "pom.xml"
-    if pom.is_file() and not pom.is_symlink():
-        try:
-            text = re.sub(r"<!--.*?-->", "", pom.read_text(encoding="utf-8-sig", errors="replace"), flags=re.S)
-            for block in re.findall(r"<dependency\b[^>]*>(.*?)</dependency>", text, flags=re.S):
-                am = re.search(r"<artifactId>\s*([^<]+?)\s*</artifactId>", block)
-                if not am:
-                    continue
-                vm = re.search(r"<version>\s*([^<]+?)\s*</version>", block)
-                ver = vm.group(1).strip() if vm else "managed"
-                locked = bool(vm and not ver.startswith("${"))
-                _add("maven", am.group(1).strip(), ver, locked)
-        except OSError:
-            pass
+    # 3. Maven: pom.xml (with <properties> & <parent> resolution)
+    for pom in _iter_manifest_paths(root, "pom.xml"):
+        _parse_pom_versions(pom, _add)
 
-    # 4. go.mod (root)
-    gomod = root / "go.mod"
-    if gomod.is_file() and not gomod.is_symlink():
+    # 4. Go: go.mod
+    for gomod in _iter_manifest_paths(root, "go.mod"):
         try:
+            if gomod.stat().st_size > _MAX_MANIFEST_BYTES:
+                continue
             for line in gomod.read_text(encoding="utf-8-sig", errors="replace").splitlines():
                 m = re.match(r"^\s*(?:require\s+)?([a-zA-Z0-9._/-]+)\s+(v\d+\.\d+\.\d+[^\s]*)", line)
                 if m:
@@ -144,6 +311,8 @@ def _extract_manifest_versions_fallback(workspace_dir: str | Path | None) -> lis
         except OSError:
             pass
 
+    # Prioritize direct dependencies first, then locked transitive dependencies
+    found.sort(key=lambda item: (not bool(item.get("is_direct", True)), not bool(item.get("locked", False))))
     return found[:30]
 
 
@@ -289,7 +458,13 @@ def load_project_architecture_context(
             logger.debug("load_project_architecture_context DB lookup skipped: %s", exc)
 
     if profile is None and workspace_dir:
-        profile = build_architecture_profile(workspace_dir)
+        entries_report = None
+        try:
+            from backend.services.sast_entries import collect_entries
+            entries_report = collect_entries(str(workspace_dir))
+        except Exception as exc:
+            logger.debug("On-demand entry discovery skipped for %s: %s", workspace_dir, exc)
+        profile = build_architecture_profile(workspace_dir, entries_report=entries_report)
         source = "on_demand_workspace_profile"
 
     if not isinstance(profile, dict):

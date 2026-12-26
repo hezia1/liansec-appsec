@@ -239,11 +239,18 @@ def inspect_finding(root, finding, edges, *, graph_builder=None):
             if len(callee_defs) >= 6:
                 break
     # Build semantic source context (enclosing function + annotations + class header + middleware + callees).
+    # Dynamically scale context budget for multi-file layered findings so later files are not starved.
+    unique_anchor_files = len({a["file"] for a in result["anchors"] if a.get("matched") and a.get("file")})
+    extra_files = max(0, unique_anchor_files - 2)
+    ctx_max_lines = min(200, 120 + extra_files * 25)
+    ctx_max_chars = min(24_000, 14_000 + extra_files * 2_500)
     result["source_context"] = build_semantic_source_context(
         root,
         result["anchors"],
         callee_defs=callee_defs,
         safe_file_checker=_safe_source_file,
+        max_lines=ctx_max_lines,
+        max_chars=ctx_max_chars,
     )
     return result
 
@@ -310,7 +317,48 @@ def adjudicate(review, candidate, row):
     return None
 
 
-async def independent_review(reviews, run_round, deadline, *, concurrency=None, on_progress=None):
+REVIEW_BATCH_MAX_ITEMS = 4
+REVIEW_BATCH_MAX_CLAIMS = 10
+REVIEW_BATCH_MAX_CONTEXT_LINES = 160
+REVIEW_BATCH_MAX_CONTEXT_CHARS = 18_000
+DEFAULT_REVIEW_PER_CALL_SECONDS = 300
+SINGLE_ITEM_REVIEW_PER_CALL_SECONDS = 420
+
+
+def _candidate_context_size(candidate: dict) -> tuple[int, int]:
+    """Return (line_count, char_count) of a candidate's sliced source_context."""
+    ctx = candidate.get("source_context") or []
+    chars = 0
+    for entry in ctx:
+        if isinstance(entry, dict):
+            content = entry.get("quote") or entry.get("text") or ""
+            chars += len(str(content)) + len(str(entry.get("file") or "")) + 24
+    return len(ctx), chars
+
+
+def _resolve_review_per_call_timeout(per_call_timeout: float | None) -> float | None:
+    if per_call_timeout is not None:
+        return float(per_call_timeout) if per_call_timeout > 0 else None
+    try:
+        from backend.core.config import get_setting
+        raw = get_setting("sast_review_per_call_seconds", str(DEFAULT_REVIEW_PER_CALL_SECONDS))
+        parsed = float(raw)
+        if parsed <= 0:
+            return None
+        return max(30.0, parsed)
+    except Exception:
+        return float(DEFAULT_REVIEW_PER_CALL_SECONDS)
+
+
+async def independent_review(
+    reviews,
+    run_round,
+    deadline,
+    *,
+    concurrency=None,
+    on_progress=None,
+    per_call_timeout: float | None = None,
+):
     """Fresh, tool-free reviewers read only source-matched citations concurrently."""
     if concurrency is None:
         try:
@@ -319,6 +367,7 @@ async def independent_review(reviews, run_round, deadline, *, concurrency=None, 
         except Exception:
             concurrency = 4
     concurrency = max(1, min(16, int(concurrency or 1)))
+    soft_call_timeout = _resolve_review_per_call_timeout(per_call_timeout)
 
     candidates = []
     for index, review in enumerate(reviews):
@@ -343,14 +392,22 @@ async def independent_review(reviews, run_round, deadline, *, concurrency=None, 
         "不要把局部配置赋值当成函数返回或运行时使用的证明。counterevidence 填反证或核查局限。")
 
     initial_batches = []
-    group, work_units = [], 0
+    group, work_units, ctx_lines, ctx_chars = [], 0, 0, 0
     for candidate in candidates:
         units = len(candidate["claims"])
-        if group and (len(group) == 4 or work_units + units > 10):
+        cand_lines, cand_chars = _candidate_context_size(candidate)
+        if group and (
+            len(group) >= REVIEW_BATCH_MAX_ITEMS
+            or work_units + units > REVIEW_BATCH_MAX_CLAIMS
+            or ctx_lines + cand_lines > REVIEW_BATCH_MAX_CONTEXT_LINES
+            or ctx_chars + cand_chars > REVIEW_BATCH_MAX_CONTEXT_CHARS
+        ):
             initial_batches.append(group)
-            group, work_units = [], 0
+            group, work_units, ctx_lines, ctx_chars = [], 0, 0, 0
         group.append(candidate)
         work_units += units
+        ctx_lines += cand_lines
+        ctx_chars += cand_chars
     if group:
         initial_batches.append(group)
 
@@ -394,10 +451,19 @@ async def independent_review(reviews, run_round, deadline, *, concurrency=None, 
                     async with sem:
                         if fatal_auth_event.is_set():
                             break
-                        timeout = None if deadline is None else deadline - time.monotonic()
-                        if timeout is not None and timeout <= 0:
+                        rem = None if deadline is None else deadline - time.monotonic()
+                        if rem is not None and rem <= 0:
                             break
-                        response = await run_round(prompt, work, "5" if attempt else "3", timeout, evidence_only=True)
+                        if soft_call_timeout is not None:
+                            cap = (
+                                max(soft_call_timeout, float(SINGLE_ITEM_REVIEW_PER_CALL_SECONDS))
+                                if (len(pending) == 1 or not can_split)
+                                else soft_call_timeout
+                            )
+                            timeout = cap if rem is None else min(rem, cap)
+                        else:
+                            timeout = rem
+                        response = await run_round(prompt, work, "4" if attempt else "3", timeout, evidence_only=True)
                     combined_err = str(response.get("stderr", "")) + str(response.get("stdout", ""))
                     if response.get("returncode") != 0 or response.get("hit_max_turns"):
                         # Backoff retry on transient 429 / overloaded errors without consuming attempt budget
@@ -414,6 +480,10 @@ async def independent_review(reviews, run_round, deadline, *, concurrency=None, 
                             for code in ("API Error: 401", "API Error: 403", "CERTIFICATE_VERIFY_FAILED")
                         ):
                             fatal_auth_event.set()
+                            break
+                        if response.get("hit_max_turns") and can_split and len(pending) > 1:
+                            middle = len(pending) // 2
+                            split_children = [pending[:middle], pending[middle:]]
                             break
                         attempt += 1
                         continue

@@ -21,7 +21,7 @@ READING_RULES = """
 关键常量必须追到定义和值；返回对象必须追到赋值、DTO/序列化和实际响应入口。
 分别检查对象/部门/发布状态授权、密码策略、各环境配置凭据；不能用“不返回 URL”排除业务数据越权。
 同根因列出已验证受影响入口；无法确认的业务前提明确说明，不凭猜测添加漏洞。
-每条发现补充 supporting_claims 字符串数组，把完整主张拆成可分别核实的必要环节（例如配置赋值、实际返回、使用位置）。每条发现补充 source_anchors 数组。按实际数据流排序列出入口、调用、效果与防御的本地证据。
+每条发现补充 supporting_claims 字符串数组，把完整主张拆成可分别核实的必要环节（例如配置赋值、实际返回、使用位置）。每条 supporting_claims 必须仅陈述已在 source_anchors 中给出对应文件与行号的直接代码事实，禁止把未锚定的外围封装、种子 SQL、第三方库内部实现或运行时/部署假设写入 supporting_claims（外围局限改写进 defense_analysis）。每条发现补充 source_anchors 数组。按实际数据流排序列出入口、调用、效果与防御的本地证据；若主张某方法缺少权限/过滤注解，须锚定该方法映射注解或签名行。
 每条记录有 role（input/call/effect/control）、相对 file、整数 line、该行完整源码 quote；调用记录另给图谱限定符 caller、callee。
 对涉及传播或分支防御的发现另列 flow_paths 数组。每条路径给出 condition、steps、gap；每步含 anchor（原 source_anchors 零基下标）和 detail（参数如何传递、返回哪个对象或控制为何适用）。同一控制覆盖与未覆盖的分支分别记录，缺失环节在 gap 中说明。
 对于 Python 直接调用链，按入口形参声明、各跳调用、相关控制和最终返回依次引用。对于 JS/TS 的 HTTP JSON 请求与 FastAPI 或 Java Spring 对照，依次标注客户端形参声明（input）、fetch 请求（call）、服务端路由声明（input）和读取该字段的返回（effect）。Spring 以方法映射注解为路由引用，核对类级路径与 @RequestBody。若 Java DTO 在独立文件，须在返回引用前另给 DTO 声明（input）。说明 HTTP 方法、路径与字段，保留部署路由与运行时限制。

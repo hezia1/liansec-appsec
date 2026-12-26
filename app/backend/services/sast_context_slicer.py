@@ -149,8 +149,18 @@ def slice_python_context(source: str, lines: list[str], anchor_line: int) -> lis
     return sorted(selected)
 
 
+def _is_comment_or_javadoc_line(stripped: str) -> bool:
+    return (
+        stripped.startswith(("//", "/*", "*", "*/", "#"))
+        or stripped.endswith("*/")
+    )
+
+
 def _walk_up_annotations_and_sig(lines: list[str], open_brace_line: int) -> int:
-    """Walk upward from a block's opening brace line to include signature & annotations."""
+    """Walk upward from a block's opening brace line to include signature, annotations,
+    and any leading Javadoc/blank gap back to the preceding member boundary (``}``/``;``/``{``)
+    so blue-team reviewers can verify absence of security annotations without missing lines.
+    """
     start = open_brace_line
     # Walk up multi-line signature (up to 8 lines) until a blank line, semicolon, or closing brace
     idx = open_brace_line - 1
@@ -170,31 +180,55 @@ def _walk_up_annotations_and_sig(lines: list[str], open_brace_line: int) -> int:
             break
         idx -= 1
 
-    # Walk up contiguous annotations / attributes above signature (up to 12 lines)
+    # Walk up annotations, multi-line annotation args, blank lines, and Javadoc/comments
+    # up to 16 lines until hitting the preceding member boundary ('}', ';', '{') or unrelated code.
     ann_steps = 0
-    while idx >= 1 and ann_steps < 12:
+    gap_steps = 0
+    while idx >= 1 and ann_steps < 16:
         raw = lines[idx - 1]
         stripped = raw.strip()
         if not stripped:
+            if gap_steps >= 6:
+                break
+            idx -= 1
+            ann_steps += 1
+            gap_steps += 1
+            continue
+        if stripped.endswith(("}", ";", "{")) and not _ANNOTATION_LINE_RE.match(raw) and not _is_comment_or_javadoc_line(stripped):
+            # Include the closing brace / boundary line itself so there is zero uninspected gap
+            # between the previous member and this method's annotations.
+            start = idx
             break
-        if _ANNOTATION_LINE_RE.match(raw) or (stripped.startswith(("@", "[", "#[")) or stripped.endswith(")")):
-            # Guard against picking up an unrelated call statement ending in ')'
-            if not _ANNOTATION_LINE_RE.match(raw) and not stripped.startswith(("@", "[", "#[")):
-                # Allow multi-line annotation arguments only if an annotation starts above
-                look = idx - 1
-                found_ann = False
-                while look >= max(1, idx - 4):
-                    if _ANNOTATION_LINE_RE.match(lines[look - 1]):
-                        found_ann = True
-                        break
-                    look -= 1
-                if not found_ann:
-                    break
+        if _ANNOTATION_LINE_RE.match(raw) or stripped.startswith(("@", "[", "#[")):
             start = idx
             idx -= 1
             ann_steps += 1
-        else:
-            break
+            gap_steps = 0
+            continue
+        if _is_comment_or_javadoc_line(stripped):
+            if gap_steps >= 8:
+                break
+            start = idx
+            idx -= 1
+            ann_steps += 1
+            gap_steps += 1
+            continue
+        if stripped.endswith(")"):
+            # Allow multi-line annotation arguments only if an annotation starts above
+            look = idx - 1
+            found_ann = False
+            while look >= max(1, idx - 4):
+                if _ANNOTATION_LINE_RE.match(lines[look - 1]):
+                    found_ann = True
+                    break
+                look -= 1
+            if found_ann:
+                start = idx
+                idx -= 1
+                ann_steps += 1
+                gap_steps = 0
+                continue
+        break
     return start
 
 
@@ -353,7 +387,8 @@ def build_semantic_source_context(
         return loaded
 
     anchor_keys: list[tuple[str, int]] = []
-    semantic_keys: list[tuple[str, int]] = []
+    priority_semantic_by_file: dict[str, list[tuple[str, int]]] = {}
+    semantic_by_file: dict[str, list[tuple[str, int]]] = {}
     line_records: dict[tuple[str, int], dict] = {}
 
     def _register(rel_path: str, lineno: int, raw_line: str) -> bool:
@@ -379,9 +414,17 @@ def build_semantic_source_context(
         source, lines = loaded
         if center <= len(lines) and _register(rel_path, center, lines[center - 1]):
             anchor_keys.append((rel_path, center))
-        for ln in _slice_file_lines(Path(rel_path), source, lines, center):
+        sliced = _slice_file_lines(Path(rel_path), source, lines, center)
+        prio_bucket = priority_semantic_by_file.setdefault(rel_path, [])
+        full_bucket = semantic_by_file.setdefault(rel_path, [])
+        for ln in sliced:
             if 1 <= ln <= len(lines) and _register(rel_path, ln, lines[ln - 1]):
-                semantic_keys.append((rel_path, ln))
+                key = (rel_path, ln)
+                # Guarantee immediate surrounding/annotation lines around every anchor across all files
+                # before any single file consumes the remaining budget.
+                if abs(ln - center) <= 6:
+                    prio_bucket.append(key)
+                full_bucket.append(key)
 
     # 2. Optional 1-hop callee definitions from code graph (strictly path-checked)
     callee_keys: list[tuple[str, int]] = []
@@ -406,11 +449,33 @@ def build_semantic_source_context(
             if _register(rel_path, ln, lines[ln - 1]):
                 callee_keys.append((rel_path, ln))
 
+    def _round_robin_keys(by_file: dict[str, list[tuple[str, int]]], excluded: set[tuple[str, int]]) -> list[tuple[str, int]]:
+        """Interleave lines across files so earlier alphabetical files cannot starve later ones."""
+        queues: list[list[tuple[str, int]]] = []
+        for fname in sorted(by_file.keys()):
+            deduped = sorted({k for k in by_file[fname] if k not in excluded})
+            if deduped:
+                queues.append(deduped)
+        out: list[tuple[str, int]] = []
+        idx = 0
+        while queues:
+            next_queues: list[list[tuple[str, int]]] = []
+            for q in queues:
+                if idx < len(q):
+                    out.append(q[idx])
+                    if idx + 1 < len(q):
+                        next_queues.append(q)
+            queues = next_queues
+            idx += 1
+        return out
+
     # 3. Assemble final ordered context within line and character budgets
     ordered_anchors = list(dict.fromkeys(anchor_keys))
     anchor_set = set(ordered_anchors)
-    ordered_semantic = sorted({k for k in semantic_keys if k not in anchor_set})
-    semantic_set = anchor_set | set(ordered_semantic)
+    ordered_prio = _round_robin_keys(priority_semantic_by_file, anchor_set)
+    prio_set = anchor_set | set(ordered_prio)
+    ordered_semantic = _round_robin_keys(semantic_by_file, prio_set)
+    semantic_set = prio_set | set(ordered_semantic)
     ordered_callees = [k for k in dict.fromkeys(callee_keys) if k not in semantic_set]
 
     result: list[dict] = []
@@ -423,16 +488,23 @@ def build_semantic_source_context(
             result.append(rec)
             used_chars += len(rec["quote"]) + len(rec["file"]) + 16
 
-    for key in (*ordered_semantic, *ordered_callees):
-        if len(result) >= max_lines:
+    selected_extra: list[tuple[str, int]] = []
+    for key in (*ordered_prio, *ordered_semantic, *ordered_callees):
+        if len(result) + len(selected_extra) >= max_lines:
             break
         rec = line_records.get(key)
         if rec is None:
             continue
         cost = len(rec["quote"]) + len(rec["file"]) + 16
-        if used_chars + cost > max_chars and len(result) >= len(ordered_anchors):
+        if used_chars + cost > max_chars and (len(result) + len(selected_extra)) >= len(ordered_anchors):
             break
-        result.append(rec)
+        selected_extra.append(key)
         used_chars += cost
+
+    # Present extra semantic/callee lines in readable (file, line) order after anchors
+    for key in sorted(selected_extra):
+        rec = line_records.get(key)
+        if rec is not None:
+            result.append(rec)
 
     return result
