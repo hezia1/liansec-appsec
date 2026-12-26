@@ -183,8 +183,13 @@ function StartScan({project,close,onAudit}:{project:Project;close:()=>void;onAud
     const anyCodeSelected = enableSca || enableSast || enableIac;
     const needsAi = enableSast || (enableSca && enableScaDenoise) || (enableIac && enableIacAi);
 
-    const aiStatus = useRemote<{mode?:string; external_enabled?:boolean; channels?:{purpose?:string; model?:string; configured?:boolean}[]}>(
-        canScan && needsAi ? '/api/system/ai/channels' : undefined,
+    const isAdmin = identity.user.role === 'admin';
+    const aiStatus = useRemote<{
+        mode?: string;
+        external_enabled?: boolean;
+        channels?: Record<string, {channel?:string; model?:string; configured?:boolean; ready?:boolean}>;
+    }>(
+        canScan && isAdmin && needsAi ? '/api/system/ai/channels' : undefined,
     );
     const activeScans = useRemote<Page<Scan>>(
         canScan ? `/api/scans?project_id=${project.id}&status=running&page_size=5&compact=true` : undefined,
@@ -197,8 +202,15 @@ function StartScan({project,close,onAudit}:{project:Project;close:()=>void;onAud
         return <AgentAuditDrawer project={project} close={close} onSubmitted={onAudit}/>;
     }
 
-    const aiDisabled = aiStatus.data && (aiStatus.data.mode !== 'external' || aiStatus.data.external_enabled === false);
-    const sastChannel = aiStatus.data?.channels?.find(c => c.purpose === 'sast' || c.purpose === 'default') || aiStatus.data?.channels?.[0];
+    const aiChannels = aiStatus.data?.channels;
+    const sastChannel = aiChannels && typeof aiChannels === 'object' && !Array.isArray(aiChannels)
+        ? (aiChannels.source || Object.values(aiChannels)[0])
+        : Array.isArray(aiChannels) ? aiChannels[0] : undefined;
+    const aiDisabled = !!(aiStatus.data && (
+        aiStatus.data.mode !== 'external'
+        || aiStatus.data.external_enabled === false
+        || (sastChannel && sastChannel.ready === false)
+    ));
     const runningCount = activeScans.data?.total ?? 0;
 
     const rawSkills: SkillOption[] = Array.isArray(skillsData.data)
