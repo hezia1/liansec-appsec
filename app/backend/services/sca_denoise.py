@@ -15,6 +15,11 @@ import time
 from sqlalchemy import text
 
 from backend.db.models import ProjectSBOM, SBOMComponent, SCAVulnerability
+from backend.services.advisory_symbol_cache import (
+    assess_callsite_reachability,
+    load_symbol_cache,
+    resolve_advisory_symbols,
+)
 from backend.services.grype_intel import (
     deterministic_pre_triage,
     enforce_zero_fn_guardrail,
@@ -45,20 +50,30 @@ def _build_denoise_prompt(vuln_summary: list[dict], project_context: dict) -> st
     vulns_json = json.dumps(vuln_summary, indent=2)
 
     instructions = project_context.get("denoise_skill_text", "")
+    app_ctx = project_context.get("application_context")
+    app_ctx_block = ""
+    if isinstance(app_ctx, dict) and app_ctx.get("exposure_surface"):
+        app_ctx_block = (
+            "**应用架构与暴露面上下文（来自 SAST / 工作区分析）**:\n"
+            f"```json\n{json.dumps(app_ctx, ensure_ascii=False, indent=2)}\n```\n\n"
+        )
     return (
         (instructions + "\n\n" if instructions else "")
         + "根据给定材料评估 SCA 记录的修复优先级。\n\n"
         f"**项目**: {project_name} ({language})\n\n"
-        "任务只涉及修复排期。P0 紧急、P1 高、P2 常规、P3 低。只依据给定材料，不用记忆补全公告。"
+        + app_ctx_block
+        + "任务只涉及修复排期。P0 紧急、P1 高、P2 常规、P3 低。只依据给定材料，不用记忆补全公告。"
         "区分公告评级、依赖存在和实际影响。无充分依据时保留原始评级对应的优先级"
         "（CRITICAL 对应 P0，HIGH 对应 P1，MEDIUM 对应 P2，LOW 对应 P3），明确说明未知条件。\n"
         "严格遵循以下零漏杀降噪边界：\n"
-        "1. **禁止降级**：(a) `source_evidence.uses` 非空（命中源码 import/require）；(b) `is_direct=true` 的生产直接依赖；"
-        "(c) `intel.in_kev=true`（命中 CISA KEV 在野已知利用清单）的非测试组件；"
-        "(d) 框架/运行时/Web 容器/序列化/日志/认证/数据库驱动核心组件（如 Spring/Tomcat/Jetty/Undertow/Log4j/Logback/Jackson/Fastjson/Shiro/SnakeYAML/Commons-Collections/Django/Express/JDBC 驱动等，即使源码未显式 import 也可能由框架自动加载触发）。\n"
-        "2. **威胁情报字段（`intel`）使用规范**：\n"
+        "1. **禁止降级**：(a) `source_evidence.callsite_reachability.status == \"affected_symbol_called\"`（源码调用点精准命中公告受影响符号）；"
+        "(b) `source_evidence.uses` 非空（命中源码 import/require，除非 `callsite_reachability.status == \"safe_alternative_only\"` 且非 KEV 时可保守下调至 P2）；"
+        "(c) `is_direct=true` 的生产直接依赖；(d) `intel.in_kev=true`（命中 CISA KEV 在野已知利用清单）的非测试组件；"
+        "(e) 框架/运行时/Web 容器/序列化/日志/认证/数据库驱动核心组件（如 Spring/Tomcat/Jetty/Undertow/Log4j/Logback/Jackson/Fastjson/Shiro/SnakeYAML/Commons-Collections/Django/Express/JDBC 驱动等，即使源码未显式 import 也可能由框架自动加载触发）。\n"
+        "2. **威胁情报字段（`intel`）、应用上下文与调用点可达性使用规范**：\n"
         "   - 若 `intel.in_kev=true` 或 `intel.epss_score >= 0.7` 且 `intel.attack_vector=\"NETWORK\"`，在生产依赖上应优先排入 **P0/P1**，并在 reason 中注明该情报依据；\n"
         "   - 若 `intel.epss_score` 为 `null` 或 `intel.intel_gaps` 标注缺失，表示当前漏洞库未提供该情报，**绝不可将其视为低利用概率或安全依据**；\n"
+        "   - 结合 `source_evidence.callsites` 代码片段与 `callsite_reachability`（`affected_symbol_called` / `safe_alternative_only` / `other_symbols_called`）以及应用暴露面/配置标志，在 reason 中给出具体的代码级判断依据与未验证的运行时边界；\n"
         "   - `intel.attack_vector=\"LOCAL\"/\"PHYSICAL\"` 可结合项目类型与是否直接调用作为保守降级辅助依据，但不能突破第 1 条红线。\n"
         "3. **允许安全降级（需在 reason 写明具体证据）**：\n"
         "   - 若组件明确为测试/开发专用依赖（如 `result_scope` 仅含开发依赖/测试样本、`pom_scope=\"test\"`、`npm_scope` 仅含 `dev`/`test`，或 `junit`/`mockito`/`hamcrest`/`spring-boot-starter-test`/`xmlunit`/`json-path` 等测试组件），可降至 **P3**；\n"
@@ -207,6 +222,8 @@ def run_sca_denoise_and_propagate(
     *,
     progress_start: int = 80,
     progress_end: int = 95,
+    architecture_profile: dict | None = None,
+    workspace_dir: str | None = None,
 ) -> dict:
     """Run SCA AI denoise inline and write back to SCAVulnerability.
 
@@ -306,8 +323,10 @@ def run_sca_denoise_and_propagate(
         diagnostics = {}
 
     npm_scopes = diagnostics.get("npm_usage") or {}
+    callsite_uses_map = (diagnostics.get("callsite_evidence") or {}).get("uses") or {}
+    symbol_cache = load_symbol_cache()
 
-    # Build eligible vuln_items list with structured Grype threat intel
+    # Build eligible vuln_items list with structured Grype threat intel + call-site reachability
     eligible_items: list[dict] = []
     medium_escalated = 0
     for v in raw_vulns:
@@ -325,8 +344,21 @@ def run_sca_denoise_and_propagate(
             v.cve_id,
             is_direct=getattr(comp, "is_direct", None) if comp is not None else None,
         )
+        comp_callsites = (callsite_uses_map.get(purl) or [])[:5] if purl else []
+        if comp_callsites:
+            src_ctx["callsites"] = comp_callsites
+        advisory_rec = resolve_advisory_symbols(
+            v.cve_id,
+            comp.name if comp else "",
+            v.description,
+            cache=symbol_cache,
+        )
+        callsite_reach = assess_callsite_reachability(comp_callsites, advisory_rec)
+        if callsite_reach.get("status") != "symbols_unknown" or comp_callsites:
+            src_ctx["callsite_reachability"] = callsite_reach
+
         intel = extract_grype_intel(getattr(v, "raw_match", None))
-        has_uses = bool(src_ctx.get("uses"))
+        has_uses = bool(src_ctx.get("uses")) or bool(comp_callsites)
         include, trigger_reason = should_include_in_denoise(
             v.severity,
             intel,
@@ -423,7 +455,7 @@ def run_sca_denoise_and_propagate(
             pass
         return result
 
-    # Project context for the prompt
+    # Project context for the prompt (including SAST -> SCA application exposure context)
     project_context: dict = {"project_name": "unknown", "language": "unknown"}
     try:
         project = getattr(scan_task, "project", None)
@@ -435,6 +467,20 @@ def run_sca_denoise_and_propagate(
     except Exception:
         # Non-fatal — prompt degrades gracefully
         pass
+
+    try:
+        from backend.services.sast_sca_fusion import load_project_architecture_context
+        app_ctx = load_project_architecture_context(
+            db,
+            getattr(scan_task, "project_id", None),
+            getattr(scan_task, "branch", None),
+            current_profile=architecture_profile,
+            workspace_dir=workspace_dir,
+        )
+        if app_ctx:
+            project_context["application_context"] = app_ctx
+    except Exception:
+        logger.debug("Application context enrichment skipped for sbom_id=%s", sbom_id)
 
     from backend.db.models import SkillMapping
     from backend.services.skill_content import compute_content_hash, scan_skill_text

@@ -389,6 +389,8 @@ def deterministic_pre_triage(vuln_summary: dict[str, Any]) -> tuple[str, str] | 
 
     uses = source_ev.get("uses")
     has_uses = isinstance(uses, list) and len(uses) > 0
+    callsite_reach = source_ev.get("callsite_reachability") if isinstance(source_ev.get("callsite_reachability"), dict) else {}
+    affected_symbol_called = callsite_reach.get("status") == "affected_symbol_called"
     is_direct = source_ev.get("is_direct")
     is_core = is_core_runtime_package(package, purl)
     non_prod, non_prod_reason = is_non_production_scope(result_scope, source_ev)
@@ -403,9 +405,9 @@ def deterministic_pre_triage(vuln_summary: dict[str, Any]) -> tuple[str, str] | 
 
     # Rule 1: Fast-path P0 — active exploitation (KEV) or extreme EPSS network threat
     # on a non-test component that is directly depended on, statically referenced,
-    # core runtime, or already rated CRITICAL.
+    # hits an affected vulnerable symbol, is core runtime, or is already CRITICAL.
     if not non_prod and (in_kev or high_epss_network):
-        if is_direct is True or has_uses or is_core or severity == "CRITICAL":
+        if is_direct is True or has_uses or affected_symbol_called or is_core or severity == "CRITICAL":
             signals: list[str] = []
             if in_kev:
                 rw_note = "（涉及已知勒索利用）" if str(intel.get("kev_ransomware") or "").lower() == "known" else ""
@@ -413,6 +415,8 @@ def deterministic_pre_triage(vuln_summary: dict[str, Any]) -> tuple[str, str] | 
             if isinstance(epss, (int, float)) and epss >= CRITICAL_EPSS_FAST_P0_THRESHOLD:
                 signals.append(f"EPSS={epss:.2%} 且攻击向量为 NETWORK")
             exposure: list[str] = []
+            if affected_symbol_called:
+                exposure.append("源码命中公告受影响符号调用")
             if has_uses:
                 exposure.append("源码存在静态引用")
             if is_direct is True:
@@ -464,6 +468,10 @@ def enforce_zero_fn_guardrail(
 
     uses = source_ev.get("uses")
     has_uses = isinstance(uses, list) and len(uses) > 0
+    callsite_reach = source_ev.get("callsite_reachability") if isinstance(source_ev.get("callsite_reachability"), dict) else {}
+    reach_status = callsite_reach.get("status")
+    affected_symbol_called = reach_status == "affected_symbol_called"
+    safe_alt_only = reach_status == "safe_alternative_only"
     is_direct = source_ev.get("is_direct") is True
     is_core = is_core_runtime_package(package, purl)
     in_kev = intel.get("in_kev") is True
@@ -472,23 +480,37 @@ def enforce_zero_fn_guardrail(
     floor_reasons: list[str] = []
 
     if in_kev:
-        kev_floor = "P0" if (severity == "CRITICAL" or has_uses) else "P1"
+        kev_floor = "P0" if (severity == "CRITICAL" or has_uses or affected_symbol_called) else "P1"
         floor = kev_floor
         floor_reasons.append("命中 CISA KEV 在野利用")
 
+    if affected_symbol_called and severity in {"CRITICAL", "HIGH", "MEDIUM"}:
+        sym_floor = "P0" if severity == "CRITICAL" else ("P1" if severity == "HIGH" else "P2")
+        if floor is None or _PRIORITY_RANK[sym_floor] < _PRIORITY_RANK[floor]:
+            floor = sym_floor
+        floor_reasons.append("源码调用点命中公告受影响符号")
+
     if severity in {"CRITICAL", "HIGH"}:
-        sev_floor = "P0" if severity == "CRITICAL" else "P1"
-        protected_reasons: list[str] = []
-        if has_uses:
-            protected_reasons.append("源码存在静态引用")
-        if is_direct:
-            protected_reasons.append("生产直接依赖")
-        if is_core:
-            protected_reasons.append("核心运行/框架组件")
-        if protected_reasons:
-            if floor is None or _PRIORITY_RANK[sev_floor] < _PRIORITY_RANK[floor]:
-                floor = sev_floor
-            floor_reasons.extend(protected_reasons)
+        # When AST call-site analysis positively proves ONLY safe alternative APIs
+        # are called (e.g. yaml.safe_load only) and CVE is not in KEV, allow LLM
+        # conservative downgrade to P2 (never P3) instead of pinning to P0/P1.
+        if safe_alt_only and not in_kev:
+            if floor is None or _PRIORITY_RANK["P2"] < _PRIORITY_RANK[floor]:
+                floor = "P2"
+                floor_reasons.append("静态调用仅见安全替代 API（运行时未验，最低保留 P2）")
+        else:
+            sev_floor = "P0" if severity == "CRITICAL" else "P1"
+            protected_reasons: list[str] = []
+            if has_uses:
+                protected_reasons.append("源码存在静态引用")
+            if is_direct:
+                protected_reasons.append("生产直接依赖")
+            if is_core:
+                protected_reasons.append("核心运行/框架组件")
+            if protected_reasons:
+                if floor is None or _PRIORITY_RANK[sev_floor] < _PRIORITY_RANK[floor]:
+                    floor = sev_floor
+                floor_reasons.extend(protected_reasons)
 
     if floor is not None and _PRIORITY_RANK.get(priority, 3) > _PRIORITY_RANK[floor]:
         dedup_reasons = "、".join(dict.fromkeys(floor_reasons))

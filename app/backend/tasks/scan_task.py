@@ -542,7 +542,17 @@ def _apply_sca_summary_diagnostics(
     return summary
 
 
-def _run_sca_lane(db, task, worker, workspace_dir, denoise, *, dedicated):
+def _run_sca_lane(
+    db,
+    task,
+    worker,
+    workspace_dir,
+    denoise,
+    *,
+    dedicated,
+    precomputed_sbom=None,
+    architecture_profile=None,
+):
     """Run one SBOM pipeline. Keep inventory, matching and reconciliation distinct."""
     import asyncio
     from backend.services.sbom_service import (
@@ -555,9 +565,12 @@ def _run_sca_lane(db, task, worker, workspace_dir, denoise, *, dedicated):
     _update_progress(db, task, worker, 10 if dedicated else 55, "generating_sbom")
     loop = asyncio.new_event_loop()
     try:
-        sbom = loop.run_until_complete(generate_and_store_sbom(
-            db, task.project_id, workspace_dir, branch=task.branch or "main", scan_task_id=task.id,
-        ))
+        if precomputed_sbom is not None:
+            sbom = precomputed_sbom
+        else:
+            sbom = loop.run_until_complete(generate_and_store_sbom(
+                db, task.project_id, workspace_dir, branch=task.branch or "main", scan_task_id=task.id,
+            ))
         if not sbom:
             return [], {"sca": True, "grype_scan_succeeded": False,
                         "warning": "组件清单生成失败，未执行漏洞匹配。"}, "failed"
@@ -593,10 +606,17 @@ def _run_sca_lane(db, task, worker, workspace_dir, denoise, *, dedicated):
     if unresolved or versions:
         summary["warning"] = coverage_warning(unresolved, versions) + "。未自动结案。"
     db.commit()
-    if denoise and result.get("CRITICAL", 0) + result.get("HIGH", 0):
+    if denoise and (result.get("CRITICAL", 0) + result.get("HIGH", 0) + result.get("MEDIUM", 0)):
         from backend.services.sca_denoise import run_sca_denoise_and_propagate
         try:
-            outcome = run_sca_denoise_and_propagate(db, task, sbom.id, progress_end=95 if dedicated else 85)
+            outcome = run_sca_denoise_and_propagate(
+                db,
+                task,
+                sbom.id,
+                progress_end=95 if dedicated else 85,
+                architecture_profile=architecture_profile,
+                workspace_dir=workspace_dir,
+            )
         except Exception:
             db.rollback()
             logger.exception("SCA priority review failed for task %s", task.id)
@@ -1797,10 +1817,45 @@ def _execute_scan(self, task_id: int, project_name: str, scan_request_dict: dict
                 source_checks = source_review_items(workspace_dir, entry_scope, source_languages["entries"]["items"], semgrep_hits)
                 source_languages["checks_requested"] = len(source_checks)
 
-            # Run AI scan
+            # Run AI scan (with P1-2 bidirectional SAST <-> SCA context fusion)
             _scan_meta: dict = {}
+            _precomputed_sbom = None
+            _arch_profile = None
+            if enable_sast and enable_sca and scan_mode not in ("retest", "sca", "sca_denoise"):
+                # Pre-generate SBOM once before SAST so SAST receives exact locked framework versions.
+                try:
+                    import asyncio as _pre_asyncio
+                    from backend.services.sbom_service import generate_and_store_sbom
+                    _pre_loop = _pre_asyncio.new_event_loop()
+                    try:
+                        _precomputed_sbom = _pre_loop.run_until_complete(generate_and_store_sbom(
+                            db, task.project_id, workspace_dir, branch=task.branch or "main", scan_task_id=task.id,
+                        ))
+                    finally:
+                        _pre_loop.close()
+                except Exception:
+                    logger.warning("Pre-SAST SBOM generation skipped; will retry in SCA lane", exc_info=True)
+                    _precomputed_sbom = None
+
             if enable_sast:
                 _update_progress(db, task, self, 20, "ai_scan")
+
+                from backend.services.sast_arch_profile import build_architecture_profile
+                from backend.services.sast_sca_fusion import build_dependency_version_context
+
+                _dep_versions = build_dependency_version_context(
+                    db,
+                    project.id,
+                    task.branch or "main",
+                    workspace_dir=workspace_dir,
+                    sbom_id=getattr(_precomputed_sbom, "id", None),
+                )
+                _entries_report = (source_languages or {}).get("entries") if isinstance(source_languages, dict) else None
+                _arch_profile = build_architecture_profile(
+                    workspace_dir,
+                    entries_report=_entries_report,
+                    dependency_versions=_dep_versions,
+                )
 
                 from backend.services.scanner import run_ai_scan
                 def audit_cancelled():
@@ -1868,6 +1923,9 @@ def _execute_scan(self, task_id: int, project_name: str, scan_request_dict: dict
                         audit_findings=audit_findings,
                         audit_timeout_seconds=audit_timeout,
                         fallback_rule_findings=semgrep_hits,
+                        architecture_profile=_arch_profile,
+                        dependency_versions=_dep_versions,
+                        entries_report=_entries_report,
                     ))
                 finally:
                     # Deliver cancellation to suspended coroutines before closing the loop.
@@ -1947,13 +2005,22 @@ def _execute_scan(self, task_id: int, project_name: str, scan_request_dict: dict
 
                 # Track graph context usage from scanner
                 _scan_meta = ai_result.get("scan_meta", {})
+                if isinstance(_scan_meta.get("architecture_profile"), dict):
+                    _arch_profile = _scan_meta["architecture_profile"]
 
                 _update_progress(db, task, self, 50, "ai_scan_done")
 
             # Unified SCA pipeline (when enable_sca=True in normal scan modes)
             if enable_sca and scan_mode not in ("retest", "sca", "sca_denoise"):
                 sca_findings, sca_summary, sca_status = _run_sca_lane(
-                    db, task, self, workspace_dir, enable_sca_denoise, dedicated=False,
+                    db,
+                    task,
+                    self,
+                    workspace_dir,
+                    enable_sca_denoise,
+                    dedicated=False,
+                    precomputed_sbom=_precomputed_sbom,
+                    architecture_profile=_arch_profile,
                 )
                 all_findings.extend(sca_findings)
 
@@ -1992,6 +2059,8 @@ def _execute_scan(self, task_id: int, project_name: str, scan_request_dict: dict
                 summary["sast_review_skill"] = _scan_meta["loaded_skill"]
             if _scan_meta.get('execution_flow'):
                 summary['execution_flow'] = _scan_meta['execution_flow']
+            if isinstance(_arch_profile, dict) and _arch_profile.get('exposure'):
+                summary['architecture_profile'] = _arch_profile
             if _scan_meta.get('audit_completion'):
                 summary['audit_completion'] = _scan_meta['audit_completion']
             if _scan_meta.get('audit'):

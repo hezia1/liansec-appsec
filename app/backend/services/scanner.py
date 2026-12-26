@@ -68,6 +68,9 @@ async def run_ai_scan(
     audit_timeout_seconds=None,
     source_checks=None,
     fallback_rule_findings=None,
+    architecture_profile=None,
+    dependency_versions=None,
+    entries_report=None,
 ) -> dict:
     """Audit source through the CLI with bounded follow-up and lifecycle protection.
 
@@ -135,7 +138,10 @@ async def run_ai_scan(
         base_commit_sha, commit_sha, project_id, blast_radius_files,
         rule_findings=rule_findings, rule_success=rule_success, on_findings=retain,
         on_progress=on_stage_progress, deadline=deadline, source_checks=source_checks,
-        fallback_rule_findings=fallback_rule_findings))
+        fallback_rule_findings=fallback_rule_findings,
+        architecture_profile=architecture_profile,
+        dependency_versions=dependency_versions,
+        entries_report=entries_report))
     reason = None
     last_activity = -10.0
     try:
@@ -530,6 +536,8 @@ def _build_prompt(
     skill_name: str | None = None,
     project_id: int | None = None,
     blast_radius_files: list[str] | None = None,
+    architecture_profile: dict | None = None,
+    dependency_versions: dict | None = None,
 ) -> tuple[str, dict]:
     """Build the security audit prompt.
 
@@ -722,6 +730,19 @@ def _build_prompt(
                     )
         except Exception as e:
             logger.warning(f"Failed to inject coverage requirements: {e}")
+
+    from backend.services.sast_arch_profile import format_architecture_profile_for_prompt
+    from backend.services.sast_sca_fusion import format_dependency_versions_for_sast
+
+    arch_text = format_architecture_profile_for_prompt(architecture_profile)
+    if arch_text:
+        prompt += "\n\n" + arch_text
+        scan_meta["architecture_profile_used"] = True
+
+    dep_text = format_dependency_versions_for_sast(dependency_versions)
+    if dep_text:
+        prompt += "\n\n" + dep_text
+        scan_meta["dependency_versions_used"] = True
 
     from backend.services.scan_context import INCREMENTAL_OUTPUT_RULES
 

@@ -138,6 +138,7 @@ def _build_sca_diagnostics(
     rust_references=None,
     package_install_evidence=None,
     npm_usage=None,
+    callsite_evidence=None,
 ) -> dict:
     """Build the persisted SCA diagnostics envelope."""
     return {
@@ -149,6 +150,7 @@ def _build_sca_diagnostics(
         "go_references": go_references,
         "rust_references": rust_references,
         "package_install_evidence": package_install_evidence,
+        "callsite_evidence": callsite_evidence,
         "syft": _diagnostics_to_jsonable(syft),
         "mobile_sbom": _diagnostics_to_jsonable(mobile_sbom),
         "mobile_resolver": _diagnostics_to_jsonable(mobile_resolver),
@@ -1818,9 +1820,16 @@ async def generate_and_store_sbom(
     from backend.services.go_source_evidence import collect_go_evidence
     from backend.services.rust_source_evidence import collect_rust_evidence
     from backend.services.package_install_evidence import collect_package_install_evidence
+    from backend.services.sca_callsite_evidence import collect_callsite_evidence
     go_references = collect_go_evidence(workspace_dir, components_data)
     install_evidence = collect_package_install_evidence(workspace_dir, components_data)
     install_evidence.update(go_references.pop("startup_files", {}))
+    callsite_evidence = {"status": "skipped", "uses": {}, "files_scanned": 0}
+    if not config.get("artifact_path"):
+        try:
+            callsite_evidence = collect_callsite_evidence(workspace_dir, components_data)
+        except Exception:
+            logger.warning("Multi-language AST call-site evidence unavailable for SBOM %s", sbom.id)
     from backend.services.result_scope import npm_snapshot
     npm_usage = {}
     if not config.get("artifact_path"):
@@ -1837,6 +1846,7 @@ async def generate_and_store_sbom(
             go_references=go_references,
             rust_references=collect_rust_evidence(workspace_dir, components_data),
             package_install_evidence=install_evidence,
+            callsite_evidence=callsite_evidence,
             mobile_sbom=mobile_sbom_diag,
             mobile_resolver=mobile_resolver_diag,
             license_enrichment=_merge_java_license_resolver_diagnostics(
@@ -3056,9 +3066,16 @@ def get_sca_vulnerabilities(
 
     snapshot = db.get(ProjectSBOM, sbom_id)
     diagnostics = _load_sca_diagnostics(snapshot)
+    from backend.services.advisory_symbol_cache import (
+        assess_callsite_reachability,
+        load_symbol_cache,
+        resolve_advisory_symbols,
+    )
     from backend.services.grype_intel import extract_grype_intel
     from backend.services.java_source_evidence import java_advisory_assessment
     from backend.services.result_scope import usage
+    symbol_cache = load_symbol_cache()
+    callsite_uses_map = (diagnostics.get("callsite_evidence") or {}).get("uses") or {}
     result = []
     for v in items:
         comp = v.component
@@ -3066,6 +3083,14 @@ def get_sca_vulnerabilities(
         python = comp and (comp.purl or "").startswith("pkg:pypi/")
         evidence = component_references(diagnostics, comp.purl if comp else None)
         locked = evidence.get("packages", {}).get(comp.purl) if npm else None
+        comp_callsites = (callsite_uses_map.get(comp.purl) or [])[:5] if comp and comp.purl else []
+        advisory_rec = resolve_advisory_symbols(
+            v.cve_id,
+            comp.name if comp else "",
+            v.description,
+            cache=symbol_cache,
+        )
+        callsite_reach = assess_callsite_reachability(comp_callsites, advisory_rec)
         result.append({
             "id": v.id,
             "result_scope": usage(v.raw_match, diagnostics.get("npm_usage") or {}),
@@ -3094,7 +3119,9 @@ def get_sca_vulnerabilities(
                                 if comp and (comp.purl or "").startswith("pkg:golang/") else None,
                                 "java_advisory": java_advisory_assessment(evidence, comp.purl, v.cve_id)
                                 if comp and (comp.purl or "").startswith("pkg:maven/") else None,
-                                "uses": evidence.get("uses", {}).get(comp.purl, []) if comp else []},
+                                "uses": evidence.get("uses", {}).get(comp.purl, []) if comp else [],
+                                "callsites": comp_callsites,
+                                "callsite_reachability": callsite_reach},
             "ai_priority": v.ai_priority,
             "ai_reason": v.ai_reason,
             "threat_intel": extract_grype_intel(v.raw_match),
