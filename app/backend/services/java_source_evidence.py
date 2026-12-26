@@ -60,15 +60,216 @@ def java_advisory_assessment(evidence, purl, advisory):
     return {**result, "status": "component_only", "reason": "清单含此版本，在已解析源码中未观察到直接调用。"}
 
 
+_JAVA_KNOWN_PREFIXES = {
+    "com.alibaba/fastjson": ("com.alibaba.fastjson",),
+    "com.alibaba.fastjson2/fastjson2": ("com.alibaba.fastjson2",),
+    "org.apache.logging.log4j/log4j-core": ("org.apache.logging.log4j",),
+    "org.apache.logging.log4j/log4j-api": ("org.apache.logging.log4j",),
+    "org.apache.logging.log4j/log4j-to-slf4j": ("org.apache.logging.log4j",),
+    "org.apache.shiro/shiro-core": ("org.apache.shiro",),
+    "org.apache.shiro/shiro-web": ("org.apache.shiro.web", "org.apache.shiro"),
+    "org.apache.shiro/shiro-spring": ("org.apache.shiro.spring", "org.apache.shiro"),
+    "commons-collections/commons-collections": ("org.apache.commons.collections",),
+    "org.apache.commons/commons-collections4": ("org.apache.commons.collections4",),
+    "commons-io/commons-io": ("org.apache.commons.io",),
+    "commons-fileupload/commons-fileupload": ("org.apache.commons.fileupload",),
+    "commons-beanutils/commons-beanutils": ("org.apache.commons.beanutils",),
+    "commons-codec/commons-codec": ("org.apache.commons.codec",),
+    "commons-lang/commons-lang": ("org.apache.commons.lang",),
+    "org.apache.commons/commons-lang3": ("org.apache.commons.lang3",),
+    "org.apache.commons/commons-text": ("org.apache.commons.text",),
+    "org.yaml/snakeyaml": ("org.yaml.snakeyaml",),
+    "com.fasterxml.jackson.core/jackson-databind": ("com.fasterxml.jackson.databind",),
+    "com.fasterxml.jackson.core/jackson-core": ("com.fasterxml.jackson.core",),
+    "com.fasterxml.jackson.core/jackson-annotations": ("com.fasterxml.jackson.annotation",),
+    "org.apache.poi/poi": ("org.apache.poi",),
+    "org.apache.poi/poi-ooxml": ("org.apache.poi.xssf", "org.apache.poi.xwpf", "org.apache.poi.ooxml", "org.apache.poi"),
+    "com.h2database/h2": ("org.h2",),
+    "org.postgresql/postgresql": ("org.postgresql",),
+    "mysql/mysql-connector-java": ("com.mysql.jdbc", "com.mysql.cj"),
+    "com.mysql/mysql-connector-j": ("com.mysql.cj",),
+    "org.apache.velocity/velocity": ("org.apache.velocity",),
+    "org.apache.velocity/velocity-engine-core": ("org.apache.velocity",),
+    "org.apache.tomcat.embed/tomcat-embed-core": ("org.apache.catalina", "org.apache.coyote", "org.apache.tomcat"),
+    "org.apache.tomcat.embed/tomcat-embed-websocket": ("org.apache.tomcat.websocket", "javax.websocket", "jakarta.websocket"),
+    "org.apache.tomcat.embed/tomcat-embed-el": ("org.apache.el", "javax.el", "jakarta.el"),
+    "dom4j/dom4j": ("org.dom4j",),
+    "org.dom4j/dom4j": ("org.dom4j",),
+    "com.google.guava/guava": ("com.google.common",),
+    "com.google.code.gson/gson": ("com.google.gson",),
+    "org.jsoup/jsoup": ("org.jsoup",),
+    "org.apache.httpcomponents/httpclient": ("org.apache.http",),
+    "org.apache.httpcomponents/httpcore": ("org.apache.http",),
+    "com.squareup.okhttp3/okhttp": ("okhttp3",),
+    "io.netty/netty-all": ("io.netty",),
+    "io.netty/netty-handler": ("io.netty.handler",),
+    "io.netty/netty-codec-http": ("io.netty.handler.codec.http",),
+    "ch.qos.logback/logback-classic": ("ch.qos.logback.classic", "org.slf4j"),
+    "ch.qos.logback/logback-core": ("ch.qos.logback.core",),
+    "org.slf4j/slf4j-api": ("org.slf4j",),
+    "junit/junit": ("org.junit", "junit"),
+    "org.junit.jupiter/junit-jupiter-api": ("org.junit.jupiter",),
+    "org.mockito/mockito-core": ("org.mockito",),
+    "org.hamcrest/hamcrest-core": ("org.hamcrest",),
+    "org.xmlunit/xmlunit-core": ("org.xmlunit",),
+    "com.jayway.jsonpath/json-path": ("com.jayway.jsonpath",),
+    "org.codehaus.groovy/groovy": ("groovy", "org.codehaus.groovy"),
+    "org.freemarker/freemarker": ("freemarker",),
+    "org.thymeleaf/thymeleaf": ("org.thymeleaf",),
+    "org.mybatis/mybatis": ("org.apache.ibatis",),
+    "org.hibernate/hibernate-core": ("org.hibernate",),
+    "org.hibernate.validator/hibernate-validator": ("org.hibernate.validator", "javax.validation", "jakarta.validation"),
+    "com.thoughtworks.xstream/xstream": ("com.thoughtworks.xstream",),
+    "org.apache.xmlgraphics/batik-bridge": ("org.apache.batik",),
+    "org.apache.struts/struts2-core": ("org.apache.struts2", "com.opensymphony.xwork2"),
+    "com.alibaba/druid": ("com.alibaba.druid",),
+    "com.zaxxer/HikariCP": ("com.zaxxer.hikari",),
+    "redis.clients/jedis": ("redis.clients.jedis",),
+    "io.lettuce/lettuce-core": ("io.lettuce.core",),
+    "org.apache.zookeeper/zookeeper": ("org.apache.zookeeper",),
+    "org.apache.kafka/kafka-clients": ("org.apache.kafka",),
+    "com.rabbitmq/amqp-client": ("com.rabbitmq.client",),
+    "org.bouncycastle/bcprov-jdk15on": ("org.bouncycastle",),
+    "org.bouncycastle/bcprov-jdk18on": ("org.bouncycastle",),
+    "io.jsonwebtoken/jjwt": ("io.jsonwebtoken",),
+    "com.auth0/java-jwt": ("com.auth0.jwt",),
+    "com.nimbusds/nimbus-jose-jwt": ("com.nimbusds",),
+}
+
+_IMPORT_RE = re.compile(r"^\s*import\s+(?:static\s+)?([A-Za-z_][\w.]*(?:\.\*)?)\s*;")
+_CLASS_DECL_RE = re.compile(r"\b(?:class|interface|enum|record)\s+([A-Za-z_][\w$]*)")
+_POM_DEP_RE = re.compile(r"<dependency\b[^>]*>(.*?)</dependency>", re.DOTALL)
+_POM_TAG_RE = lambda tag: re.compile(rf"<{tag}\b[^>]*>\s*([^<]+?)\s*</{tag}>")
+
+
+def _parse_pom_scopes(root: Path) -> dict[str, str]:
+    """Read Maven <scope> for direct dependencies from pom.xml files."""
+    scopes: dict[str, str] = {}
+    group_re = _POM_TAG_RE("groupId")
+    art_re = _POM_TAG_RE("artifactId")
+    scope_re = _POM_TAG_RE("scope")
+    for pom in sorted(root.rglob("pom.xml"))[:20]:
+        if pom.is_symlink() or any(p in {".git", "node_modules", "target", "build"} for p in pom.parts):
+            continue
+        try:
+            if pom.stat().st_size > 2 * 1024 * 1024:
+                continue
+            text = pom.read_text(encoding="utf-8-sig", errors="replace")
+            # Strip XML comments
+            text = re.sub(r"<!--.*?-->", "", text, flags=re.DOTALL)
+        except OSError:
+            continue
+        for block in _POM_DEP_RE.findall(text):
+            gm = group_re.search(block)
+            am = art_re.search(block)
+            if not gm or not am:
+                continue
+            sm = scope_re.search(block)
+            scope = sm.group(1).strip().lower() if sm else "compile"
+            key = f"{gm.group(1).strip()}/{am.group(1).strip()}"
+            # Prefer compile/runtime over test if declared in multiple POMs
+            if key not in scopes or (scopes[key] == "test" and scope != "test"):
+                scopes[key] = scope
+    return scopes
+
+
+def _java_package_prefixes(group: str, artifact: str) -> tuple[str, ...]:
+    """Derive plausible Java package prefixes for a Maven groupId/artifactId."""
+    ga = f"{group}/{artifact}"
+    if ga in _JAVA_KNOWN_PREFIXES:
+        return _JAVA_KNOWN_PREFIXES[ga]
+    prefixes: list[str] = []
+    if "." in group:
+        clean_art = re.sub(r"[^a-z0-9]+", ".", artifact.lower()).strip(".")
+        art_parts = [p for p in clean_art.split(".") if p and p not in {"java", "core", "api", "impl", "starter", "spring", "boot", "client", "common", "commons"}]
+        if art_parts and not group.lower().endswith("." + art_parts[0]):
+            prefixes.append(f"{group}.{art_parts[0]}")
+        prefixes.append(group)
+    else:
+        clean_art = re.sub(r"[^a-z0-9]+", ".", artifact.lower()).strip(".")
+        if clean_art:
+            prefixes.append(f"org.apache.{clean_art}")
+            prefixes.append(clean_art)
+    return tuple(dict.fromkeys(prefixes))
+
+
+def _collect_java_static_imports(root: Path, sources: list[Path], coordinates: dict[str, str], meta_by_purl: dict[str, dict]) -> dict:
+    """Lightweight static Java import/FQCN scan when compiled dependency JARs are absent."""
+    pom_scopes = _parse_pom_scopes(root)
+    imports_by_prefix_scan: list[tuple[str, int, str, str]] = []
+    for src in sources:
+        try:
+            if src.stat().st_size > 1024 * 1024:
+                continue
+            text = src.read_text(encoding="utf-8-sig", errors="replace")
+        except OSError:
+            continue
+        rel = src.relative_to(root).as_posix()
+        cls_match = _CLASS_DECL_RE.search(text)
+        caller = cls_match.group(1) if cls_match else src.stem
+        for lineno, line in enumerate(text.splitlines(), 1):
+            m = _IMPORT_RE.match(line)
+            if m:
+                imports_by_prefix_scan.append((rel, lineno, caller, m.group(1)))
+
+    uses: dict[str, list[dict]] = {}
+    packages: dict[str, dict] = {}
+    for coordinate, purl in coordinates.items():
+        match = re.fullmatch(r"([\w.-]+)/([\w.-]+)@([\w.+-]+)", coordinate)
+        if not match:
+            continue
+        group, artifact, _version = match.groups()
+        ga = f"{group}/{artifact}"
+        prefixes = _java_package_prefixes(group, artifact)
+        matched_sites = []
+        for rel, lineno, caller, symbol in imports_by_prefix_scan:
+            if any(symbol == pref or symbol.startswith(pref + ".") for pref in prefixes):
+                matched_sites.append({
+                    "file": rel,
+                    "line": lineno,
+                    "caller": caller,
+                    "target": symbol,
+                    "kind": "java_import",
+                })
+                if len(matched_sites) >= 20:
+                    break
+        if matched_sites:
+            uses[purl] = matched_sites
+        comp_meta = meta_by_purl.get(purl, {})
+        scope = pom_scopes.get(ga)
+        if not scope and (
+            artifact.endswith("-test")
+            or artifact.startswith(("junit", "mockito", "hamcrest", "assertj", "xmlunit", "jsonassert"))
+            or group in {"junit", "org.junit.jupiter", "org.mockito", "org.hamcrest", "org.assertj", "org.xmlunit"}
+        ):
+            scope = "test"
+        only_test_imports = bool(matched_sites) and all(
+            "/test/" in ("/" + s["file"].lower()) or s["file"].lower().startswith("src/test/")
+            for s in matched_sites
+        )
+        if only_test_imports and scope in (None, "compile", "transitive"):
+            scope = "test"
+        packages[purl] = {
+            "is_direct": bool(comp_meta.get("is_direct", False)),
+            "pom_scope": scope or ("compile" if comp_meta.get("is_direct") else "transitive"),
+            "direct_import_count": len(matched_sites),
+            "only_in_test_sources": only_test_imports,
+            "matched_prefixes": list(prefixes[:3]),
+        }
+    return {"uses": uses, "packages": packages}
+
+
 def collect_java_evidence(workspace, components):
     root = Path(workspace).resolve()
     coordinates = {}
+    meta_by_purl = {}
     for component in components:
         purl = component.get("purl") or ""
         if purl.startswith("pkg:maven/"):
             coordinate = unquote(purl[10:].split("?")[0].split("#")[0])
             coordinates[coordinate] = purl
-    result = {"status": "no_maven_components", "uses": {}, "files": 0,
+            meta_by_purl[purl] = component
+    result = {"status": "no_maven_components", "uses": {}, "packages": {}, "files": 0,
               "indexed": [], "limited": [], "advisories": advisory_snapshot(
                   p for p in coordinates.values() if "?" not in p and "#" not in p)}
     if not coordinates:
@@ -128,7 +329,13 @@ def collect_java_evidence(workspace, components):
                 if name.endswith(".class") and not name.startswith("META-INF/"):
                     owners[name[:-6].replace("/", ".")].add(coordinates[key])
     if not classpath:
-        return {**result, "status": "missing_dependency_jars"}
+        static_info = _collect_java_static_imports(root, sources, coordinates, meta_by_purl)
+        return {
+            **result,
+            "status": "source_imports_analyzed",
+            "uses": static_info["uses"],
+            "packages": static_info["packages"],
+        }
     with tempfile.TemporaryDirectory() as tmp:
         listing = Path(tmp, "sources")
         listing.write_text("\n".join(map(str, sources)), encoding="utf8")

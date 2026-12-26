@@ -1480,6 +1480,201 @@ def _parse_pipdeptree_json(
     return edges
 
 
+_PYPI_REQ_LINE_RE = re.compile(
+    r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)(?:\[[^\]]+\])?\s*(?:(===|==|>=|<=|~=|>|<|!=)\s*([^\s;#]+))?"
+)
+
+
+def _pep503_name(name: str) -> str:
+    return re.sub(r"[-_.]+", "-", name.strip()).lower()
+
+
+def _parse_direct_req_specs(cleaned: str) -> list[tuple[str, str]]:
+    """Return [(pep503_name, exact_version_or_empty)] declared in requirements text."""
+    specs: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for raw_line in cleaned.splitlines():
+        line = raw_line.split("#", 1)[0].split(";", 1)[0].strip()
+        if not line or line.startswith(("-", "http://", "https://", "git+", "file:")):
+            continue
+        m = _PYPI_REQ_LINE_RE.match(line)
+        if not m:
+            continue
+        norm = _pep503_name(m.group(1))
+        op = m.group(2) or ""
+        ver = (m.group(3) or "").split(",", 1)[0].strip() if op in ("==", "===") else ""
+        if norm not in seen:
+            seen.add(norm)
+            specs.append((norm, ver))
+    return specs
+
+
+def _edges_from_pip_report(report_data: dict, direct_names: set[str]) -> list[TreeEdge]:
+    """Convert `pip install --dry-run --report` JSON into TreeEdge list."""
+    installs = report_data.get("install")
+    if not isinstance(installs, list) or not installs:
+        return []
+    by_name: dict[str, tuple[str, list[str]]] = {}
+    for entry in installs:
+        if not isinstance(entry, dict):
+            continue
+        meta = entry.get("metadata")
+        if not isinstance(meta, dict):
+            continue
+        raw_name = str(meta.get("name") or "").strip()
+        version = str(meta.get("version") or "").strip()
+        if not raw_name or not version:
+            continue
+        norm = _pep503_name(raw_name)
+        purl = make_purl("pypi", norm, version)
+        reqs: list[str] = []
+        for req_str in meta.get("requires_dist") or []:
+            if not isinstance(req_str, str):
+                continue
+            # Skip optional extras unless core
+            if "extra ==" in req_str or "extra==" in req_str:
+                continue
+            rm = _PYPI_REQ_LINE_RE.match(req_str.split(";", 1)[0].strip())
+            if rm:
+                reqs.append(_pep503_name(rm.group(1)))
+        by_name[norm] = (purl, reqs)
+
+    if not by_name:
+        return []
+
+    roots = [n for n in direct_names if n in by_name]
+    if not roots:
+        roots = list(by_name.keys())
+
+    edges: list[TreeEdge] = []
+    visited: set[tuple[str | None, str]] = set()
+    queue: deque[tuple[str | None, str, int]] = deque((None, name, 0) for name in roots)
+    while queue:
+        parent_purl, name, depth = queue.popleft()
+        if name not in by_name or depth > 12:
+            continue
+        child_purl, deps = by_name[name]
+        key = (parent_purl, child_purl)
+        if key in visited:
+            continue
+        visited.add(key)
+        edges.append(TreeEdge(parent_purl=parent_purl, child_purl=child_purl, depth=depth))
+        for dep in deps:
+            if dep in by_name and dep != name:
+                queue.append((child_purl, dep, depth + 1))
+
+    # Attach any resolved packages not reached via BFS as depth-1 orphans under root
+    reached = {e.child_purl for e in edges}
+    for norm, (purl, _deps) in by_name.items():
+        if purl not in reached:
+            edges.append(TreeEdge(parent_purl=None, child_purl=purl, depth=0 if norm in direct_names else 1))
+    return _dedup_edges(edges)
+
+
+def _resolve_requirements_via_pip_report(
+    cleaned_path: str,
+    direct_names: set[str],
+    pip_cache: str,
+    pip_env: dict | None,
+    timeout: int | float | None,
+) -> list[TreeEdge]:
+    """Fast dependency graph resolution using pip 22.2+ --dry-run --report (no wheel install)."""
+    report_path = os.path.join(os.path.dirname(cleaned_path), "pip_report.json")
+    try:
+        res = subprocess.run(
+            [
+                sys.executable, "-m", "pip", "install",
+                "--dry-run", "--ignore-installed", "--quiet",
+                "--report", report_path,
+                "--cache-dir", pip_cache,
+                "-r", cleaned_path,
+            ],
+            capture_output=True, text=True, timeout=timeout, env=pip_env,
+        )
+        if res.returncode != 0 or not os.path.isfile(report_path):
+            return []
+        with open(report_path, encoding="utf-8", errors="replace") as f:
+            report_data = json.load(f)
+        return _edges_from_pip_report(report_data, direct_names)
+    except Exception:
+        return []
+
+
+def _fetch_pypi_requires_dist(name: str, version: str, cache_dir: str) -> list[str]:
+    """Best-effort cached lookup of requires_dist from PyPI JSON API (no code execution)."""
+    import urllib.request
+    safe_key = re.sub(r"[^a-zA-Z0-9._-]", "_", f"{name}-{version or 'latest'}")
+    os.makedirs(cache_dir, exist_ok=True)
+    cache_file = os.path.join(cache_dir, f"{safe_key}.json")
+    data = None
+    if os.path.isfile(cache_file):
+        try:
+            with open(cache_file, encoding="utf-8") as f:
+                data = json.load(f)
+        except Exception:
+            data = None
+    if data is None:
+        url = f"https://pypi.org/pypi/{name}/{version}/json" if version else f"https://pypi.org/pypi/{name}/json"
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "LianSec-SCA/1.0"})
+            with urllib.request.urlopen(req, timeout=4) as resp:
+                if resp.status == 200:
+                    raw = json.loads(resp.read(512 * 1024).decode("utf-8", errors="replace"))
+                    info = raw.get("info") if isinstance(raw, dict) else {}
+                    data = {
+                        "version": str(info.get("version") or version or ""),
+                        "requires_dist": info.get("requires_dist") or [],
+                    }
+                    with open(cache_file, "w", encoding="utf-8") as f:
+                        json.dump(data, f)
+        except Exception:
+            return []
+    reqs: list[str] = []
+    for req_str in (data or {}).get("requires_dist") or []:
+        if not isinstance(req_str, str) or "extra ==" in req_str or "extra==" in req_str:
+            continue
+        rm = _PYPI_REQ_LINE_RE.match(req_str.split(";", 1)[0].strip())
+        if rm:
+            reqs.append(_pep503_name(rm.group(1)))
+    return reqs
+
+
+def _parse_requirements_static_edges(cleaned: str, online: bool = True, pip_cache: str = "/app/data/.pip-cache") -> list[TreeEdge]:
+    """Static fallback for legacy requirements.txt that cannot build on Python 3.12."""
+    specs = _parse_direct_req_specs(cleaned)
+    if not specs:
+        return []
+    purl_by_name: dict[str, str] = {}
+    edges: list[TreeEdge] = []
+    for name, ver in specs:
+        purl = make_purl("pypi", name, ver) if ver else f"pkg:pypi/{name}"
+        purl_by_name[name] = purl
+        edges.append(TreeEdge(parent_purl=None, child_purl=purl, depth=0))
+
+    # When online, use cached PyPI JSON metadata to connect declared deps into parent->child edges
+    # without compiling legacy C extensions.
+    if online and len(specs) <= 80:
+        meta_cache = os.path.join(pip_cache, "pypi-meta")
+        in_edges: dict[str, list[str]] = {}
+        for name, ver in specs[:40]:
+            reqs = _fetch_pypi_requires_dist(name, ver, meta_cache)
+            for dep in reqs:
+                if dep in purl_by_name and dep != name:
+                    in_edges.setdefault(dep, []).append(name)
+        if in_edges:
+            rebuilt: list[TreeEdge] = []
+            for name, _ver in specs:
+                purl = purl_by_name[name]
+                parents = in_edges.get(name) or []
+                if not parents:
+                    rebuilt.append(TreeEdge(parent_purl=None, child_purl=purl, depth=0))
+                else:
+                    for p in parents:
+                        rebuilt.append(TreeEdge(parent_purl=purl_by_name[p], child_purl=purl, depth=1))
+            return _dedup_edges(rebuilt)
+    return _dedup_edges(edges)
+
+
 def run_pipdeptree(
     workspace_dir: str,
     requirements_path: str,
@@ -1503,7 +1698,10 @@ def run_pipdeptree(
     if not cleaned.strip():
         return []
 
-    if not _setting_bool("dependency_graph_online_resolve", True):
+    direct_specs = _parse_direct_req_specs(cleaned)
+    direct_names = {n for n, _ in direct_specs}
+    online_resolve = _setting_bool("dependency_graph_online_resolve", True)
+    if not online_resolve:
         _append_diag(
             diagnostics,
             language="python",
@@ -1513,7 +1711,7 @@ def run_pipdeptree(
             success=False,
             partial_reason="skipped_offline",
         )
-        return []
+        return _parse_requirements_static_edges(cleaned, online=False)
 
     if _append_deadline_timeout(
         diagnostics,
@@ -1523,10 +1721,11 @@ def run_pipdeptree(
         strategy="pipdeptree",
         deadline=deadline,
     ):
-        return []
+        return _parse_requirements_static_edges(cleaned, online=False)
 
     venv_dir = tempfile.mkdtemp(prefix=".sca-venv-")
     pip_env = None
+    pip_cache = "/app/data/.pip-cache"
     try:
         if package_credentials is None:
             package_credentials = _resolve_package_credentials_safe(
@@ -1537,13 +1736,30 @@ def run_pipdeptree(
             "pypi",
             base_env=os.environ.copy(),
         )
+        # Write cleaned requirements to temp file
+        cleaned_path = os.path.join(venv_dir, "requirements_cleaned.txt")
+        with open(cleaned_path, "w") as f:
+            f.write(cleaned)
+
+        # Tier 1 (fast, no wheel/sdist compilation): pip --dry-run --report
         timeout = _deadline_remaining(
             deadline,
             _command_timeout("python_dependency_timeout", 300),
         )
-        # Create venv — use sys.executable for Docker reliability (S6)
+        report_edges = _resolve_requirements_via_pip_report(
+            cleaned_path, direct_names, pip_cache, pip_env, min(timeout or 90, 90),
+        )
+        if report_edges:
+            logger.info("Python pip --dry-run --report (%s): %d edges", workspace_dir, len(report_edges))
+            return report_edges
+
+        # Tier 2: venv with --system-site-packages (inherits setuptools/wheel/pipdeptree)
+        timeout = _deadline_remaining(
+            deadline,
+            _command_timeout("python_dependency_timeout", 300),
+        )
         subprocess.run(
-            [sys.executable, "-m", "venv", venv_dir],
+            [sys.executable, "-m", "venv", "--system-site-packages", venv_dir],
             capture_output=True, text=True, timeout=timeout,
         )
 
@@ -1553,16 +1769,9 @@ def run_pipdeptree(
             pip_path = os.path.join(venv_dir, "Scripts", "pip.exe")
         if not os.path.isfile(pip_path):
             logger.warning("pipdeptree: venv creation failed (no pip at %s)", venv_dir)
-            return []
+            return _parse_requirements_static_edges(cleaned, online=online_resolve, pip_cache=pip_cache)
 
-        # Write cleaned requirements to temp file
-        cleaned_path = os.path.join(venv_dir, "requirements_cleaned.txt")
-        with open(cleaned_path, "w") as f:
-            f.write(cleaned)
-
-        # Install requirements. Use persistent pip cache on /app/data volume
-        # so first scan downloads, subsequent scans reuse cached wheels.
-        pip_cache = "/app/data/.pip-cache"
+        # Install requirements. Use persistent pip cache on /app/data volume.
         if _append_deadline_timeout(
             diagnostics,
             language="python",
@@ -1571,14 +1780,13 @@ def run_pipdeptree(
             strategy="pip install requirements",
             deadline=deadline,
         ):
-            return []
+            return _parse_requirements_static_edges(cleaned, online=False)
         timeout = _deadline_remaining(
             deadline,
             _command_timeout("python_dependency_timeout", 300),
         )
         install_result = subprocess.run(
-            [pip_path, "install", "-r", cleaned_path,
-             "--no-build-isolation", "--cache-dir", pip_cache],
+            [pip_path, "install", "-r", cleaned_path, "--cache-dir", pip_cache],
             capture_output=True, text=True, timeout=timeout, env=pip_env,
         )
         if install_result.returncode != 0:
@@ -1590,10 +1798,10 @@ def run_pipdeptree(
                 stderr=install_result.stderr,
             )
             logger.warning(
-                "pipdeptree: requirements install failed: %s",
+                "pipdeptree: requirements install failed, falling back to static/PyPI metadata: %s",
                 (install_result.stderr or "")[:500],
             )
-            return []
+            return _parse_requirements_static_edges(cleaned, online=online_resolve, pip_cache=pip_cache)
 
         # Install pipdeptree
         if _append_deadline_timeout(
@@ -1761,7 +1969,7 @@ def run_pipdeptree_from_text(
         )
         # Create venv using sys.executable (S6 — reliable path in Docker)
         subprocess.run(
-            [sys.executable, "-m", "venv", venv_dir],
+            [sys.executable, "-m", "venv", "--system-site-packages", venv_dir],
             capture_output=True, text=True, timeout=timeout,
         )
         pip_path = os.path.join(venv_dir, "bin", "pip")
@@ -1939,11 +2147,11 @@ def _extract_python_tree_multi(workspace_dir: str) -> list[TreeEdge]:
     Deduplicates edges from overlapping subdirs (B2).
     """
     all_edges: list[TreeEdge] = []
-    max_depth = _setting_int("dependency_graph_project_dir_depth", 1)
+    max_depth = _setting_int("dependency_graph_project_dir_depth", 3)
 
     for project_dir in _find_project_dirs(
         workspace_dir, "python", max_depth=max_depth,
-    ):
+    )[:40]:
         edges = _extract_python_tree_single(project_dir)
         all_edges.extend(edges)
 
@@ -3435,10 +3643,10 @@ def _extract_python_tree_with_diagnostics(
     deadline: float | None = None,
 ) -> list[TreeEdge]:
     all_edges: list[TreeEdge] = []
-    max_depth = _setting_int("dependency_graph_project_dir_depth", 1)
+    max_depth = _setting_int("dependency_graph_project_dir_depth", 3)
     for project_dir in _find_project_dirs(
         workspace_dir, "python", max_depth=max_depth,
-    ):
+    )[:40]:
         if _append_deadline_timeout(
             diagnostics,
             language="python",

@@ -65,7 +65,7 @@ def dispatch_scan(
     if (allow_unbounded_sast and scan_request_dict.get('scan_type') == 'sast'
             and scan_request_dict.get('scan_mode', 'full') in ('full', 'file', 'pr', 'diff')):
         from backend.core.config import get_setting
-        if get_setting('scan_timeout_seconds', '1800') == '0':
+        if get_setting('scan_timeout_seconds', '0') == '0':
             selected_task = execute_unbounded_source_scan_task
     if _check_redis():
         try:

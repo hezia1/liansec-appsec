@@ -8,6 +8,7 @@ import ipaddress
 import json
 import logging
 import os
+import re
 import subprocess
 import tempfile
 from typing import Any
@@ -311,7 +312,10 @@ def _lower_version(version: str | None) -> str:
 
 def _component_name_variants(name: str | None, purl: str | None) -> set[str]:
     """Return package-name aliases used by Syft/Grype for the same component."""
-    variants = {str(name or "").strip()}
+    raw = str(name or "").strip()
+    variants = {raw}
+    if raw and (not purl or str(purl).startswith("pkg:pypi/")):
+        variants.add(re.sub(r"[-_.]+", "-", raw).lower())
     parsed = _parse_maven_purl(purl or "")
     if parsed:
         group, artifact, _version = parsed
@@ -2104,7 +2108,18 @@ async def generate_and_store_sbom(
         resolved = db.query(SBOMComponent).filter_by(sbom_id=sbom_id).all()
         from backend.services.java_source_evidence import collect_java_evidence
         try:
-            java_references = collect_java_evidence(workspace_dir, [{"purl": c.purl} for c in resolved])
+            java_references = collect_java_evidence(
+                workspace_dir,
+                [
+                    {
+                        "purl": c.purl,
+                        "name": c.name,
+                        "version": c.version,
+                        "is_direct": bool(c.is_direct),
+                    }
+                    for c in resolved
+                ],
+            )
         except Exception:
             logger.warning("Java source reference analysis incomplete", exc_info=True)
             java_references = {"status": "analysis_failed", "uses": {}}
@@ -2774,7 +2789,12 @@ def ingest_grype_findings_into_sbom(
         # A unique name alone cannot establish which release the observation concerns.
         if len(versions) != 1:
             return None
-        candidates = by_package.get(identity) or by_name.get(pkg_name.lower(), {})
+        candidates = (
+            by_package.get(identity)
+            or by_name.get(pkg_name.lower())
+            or by_name.get(re.sub(r"[-_.]+", "-", pkg_name).lower())
+            or {}
+        )
         matches = []
         for component in candidates.values():
             actual = package_identity(component.purl)
@@ -2788,6 +2808,8 @@ def ingest_grype_findings_into_sbom(
             matches.append(component)
         if len(matches) > 1 and pkg_purl:
             exact = [c for c in matches if c.purl == pkg_purl]
+            if not exact and identity:
+                exact = [c for c in matches if package_identity(c.purl) == identity]
             if len(exact) == 1:
                 return exact[0]
             # A lockfile can list the same npm release at many install paths.
@@ -2809,6 +2831,19 @@ def ingest_grype_findings_into_sbom(
             if (exact and pkg_purl.startswith("pkg:maven/") and "@" in pkg_purl
                     and len({(c.name, c.version, c.type) for c in exact}) == 1):
                 return min(exact, key=lambda c: (not c.is_direct, c.id))
+            # Multi-manifest repos (e.g. multiple requirements.txt / go.mod / Cargo.toml)
+            # legitimately produce multiple SBOMComponent rows for the exact same package
+            # version. Attribute the CVE to one deterministic owner (preferring direct).
+            if (len(exact) > 1
+                    and pkg_purl.startswith(("pkg:pypi/", "pkg:golang/", "pkg:cargo/", "pkg:gem/", "pkg:nuget/", "pkg:composer/"))
+                    and len({(package_identity(c.purl), _lower_version(c.version), c.type, c.is_internal) for c in exact}) == 1):
+                owner = min(exact, key=lambda c: (not c.is_direct, c.id))
+                ingest_diag["multi_manifest_repeat_matches"] = ingest_diag.get("multi_manifest_repeat_matches", 0) + 1
+                return owner
+        if len(matches) > 1 and len({(package_identity(c.purl), _lower_version(c.version), c.type, c.is_internal) for c in matches}) == 1:
+            owner = min(matches, key=lambda c: (not c.is_direct, c.id))
+            ingest_diag["multi_manifest_repeat_matches"] = ingest_diag.get("multi_manifest_repeat_matches", 0) + 1
+            return owner
         return matches[0] if len(matches) == 1 else None
 
     def _append_diag_example(key: str, item: dict) -> None:

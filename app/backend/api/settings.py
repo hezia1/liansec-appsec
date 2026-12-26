@@ -45,12 +45,12 @@ SENSITIVE_KEYS = {
 }
 MASKED_SECRET = "********"
 SAST_BUDGET_DEFAULTS = {
-    'scan_timeout_seconds': ('1800', '源码 AI 分析超时。填 0 时主站手动源码审计不设总时限。'),
-    'sast_audit_concurrency': ('4', '独立审计批次并发数（1–8）。提高可缩短等待，实际速度取决于模型服务并发能力。'),
+    'scan_timeout_seconds': ('0', '源码 AI 分析超时秒数。默认 0（主站手动源码审计不设总时限）。'),
+    'sast_audit_concurrency': ('4', '蓝方独立复核与 SCA 降噪批次并发数（1–16，默认 4）。提高可显著缩短等待，实际速度取决于模型服务并发限额。'),
     'sast_audit_max_calls': ('0', '源码审计调用次数：0 为不设额外额度，可自行填写正整数上限。'),
     'sast_audit_max_prompt_chars': ('80000', '单次输入字符上限（16000–120000），包含系统提示和源码。'),
     'sast_audit_max_total_prompt_chars': ('0', '累计输入字符额度：0 为不设额外额度；每批仍按上下文大小完整分片。'),
-    'sast_audit_per_call_seconds': ('600', '源码审计单批最长秒数（10–600）。填 0 时不设单批时限。'),
+    'sast_audit_per_call_seconds': ('0', '源码审计单批最长秒数。默认 0（不设单批时限）；如需限时可填 10–3600。'),
 }
 MAVEN_CREDENTIALS_KEY = "maven_repo_credentials"
 SANDBOX_RUNTIME_SETTING_KEYS = {
@@ -91,7 +91,7 @@ def _validate_setting_value(key: str, value: str) -> str:
         raise HTTPException(status_code=400, detail='已取消平台输出额度设置，源码审计按网关支持的最大输出能力请求')
     if key in SAST_BUDGET_DEFAULTS:
         bounds = {'scan_timeout_seconds': (0, None), 'sast_audit_max_calls': (0, None), 'sast_audit_max_prompt_chars': (16000, 120000),
-                  'sast_audit_max_total_prompt_chars': (0, None), 'sast_audit_per_call_seconds': (10, 600), 'sast_audit_concurrency': (1, 8)}
+                  'sast_audit_max_total_prompt_chars': (0, None), 'sast_audit_per_call_seconds': (10, 3600), 'sast_audit_concurrency': (1, 16)}
         try:
             n = int(value)
             low, high = bounds[key]

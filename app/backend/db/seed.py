@@ -15,7 +15,8 @@ logger = logging.getLogger(__name__)
 DEFAULT_SETTINGS = [
     # Scan
     ("max_concurrent_scans", "4", "Maximum concurrent scan tasks", "scan"),
-    ("scan_timeout_seconds", "1800", "AI scan timeout in seconds", "scan"),
+    ("scan_timeout_seconds", "0", "AI scan timeout in seconds (0 = unlimited for manual SAST)", "scan"),
+    ("sast_audit_per_call_seconds", "0", "Per-batch SAST audit timeout in seconds (0 = unlimited)", "scan"),
     ("workspace_retention_days", "365", "Days to keep scan workspaces", "scan"),
     ("sbom_retention_count", "5", "Max SBOMs to keep per project per branch", "scan"),
     ("default_scan_type", "sast", "Default scan type for new scans", "scan"),
@@ -552,7 +553,7 @@ DEFAULT_SETTINGS = [
     ),
     (
         "dependency_graph_project_dir_depth",
-        "1",
+        "3",
         "Dependency graph project directory scan depth",
         "scan",
     ),

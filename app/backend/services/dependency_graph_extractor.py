@@ -80,7 +80,7 @@ def extract_dependency_graph(workspace_dir: str) -> DependencyGraphResult:
         ))
         return DependencyGraphResult(diagnostics=diagnostics)
 
-    max_depth = _setting_int("dependency_graph_project_dir_depth", 1)
+    max_depth = _setting_int("dependency_graph_project_dir_depth", 3)
     project_dirs = find_dependency_project_dirs(
         workspace_dir,
         max_depth=max_depth,

@@ -1,6 +1,7 @@
 """Shared rules for combining stored observations and reporting incomplete imports."""
 
 import json
+import re
 from urllib.parse import unquote
 
 
@@ -34,7 +35,10 @@ def package_identity(purl):
     if not path.startswith("pkg:") or "/" not in path:
         return ""
     prefix, _, last = path.rpartition("/")
-    return unquote(prefix + "/" + last.split("@", 1)[0])
+    name = unquote(last.split("@", 1)[0])
+    if prefix == "pkg:pypi":
+        name = re.sub(r"[-_.]+", "-", name).lower()
+    return unquote(prefix) + "/" + name
 
 
 def import_gaps(sbom):

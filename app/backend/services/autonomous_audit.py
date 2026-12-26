@@ -56,6 +56,8 @@ CANDIDATE_FIELDS = ('source', 'kind', 'title', 'rule_id', 'file_path', 'location
 MAX_BATCH_BYTES = 32 * 1024
 MAX_BATCH_CANDIDATES = 48
 MAX_BATCH_REQUEST_BYTES = 96 * 1024
+MAX_SOURCE_BATCH_FILES = 8
+MAX_SOURCE_BATCH_ITEMS = 36
 CLOSED_STATUSES = {'confirmed', 'rejected', 'out_of_scope', 'unverified'}
 CANDIDATES_FILE = 'rule_candidates.jsonl'
 REVIEWS_FILE = 'candidate_reviews.jsonl'
@@ -230,10 +232,184 @@ async def _review_batch(s, request, batch_ids, workspace_dir, turns, max_rounds,
     return pending, valid, reason
 
 
-def _audit_result(s, findings, meta, diagnostics, reason, candidate_status=''):
+def _partition_source_checks(checks):
+    """Group source/entry/semgrep checks by file into bounded batches.
+
+    Small scopes (<= MAX_SOURCE_BATCH_FILES files and <= MAX_SOURCE_BATCH_ITEMS
+    checks within MAX_BATCH_BYTES) remain a single holistic batch. Larger repos
+    are split cleanly by file so each CLI session finishes reliably without
+    context exhaustion and persists findings incrementally after every batch.
+    """
+    if not checks:
+        return [[]]
+    by_file = {}
+    for item in checks:
+        key = str(item.get('file') or item.get('file_path') or '')
+        by_file.setdefault(key, []).append(item)
+
+    batches, current, current_files, current_bytes = [], [], 0, 0
+    for _file_key, items in by_file.items():
+        group_bytes = sum(len(json.dumps(it, ensure_ascii=False).encode('utf-8')) + 2 for it in items)
+        if current and (
+            current_files >= MAX_SOURCE_BATCH_FILES
+            or len(current) + len(items) > MAX_SOURCE_BATCH_ITEMS
+            or current_bytes + group_bytes > MAX_BATCH_BYTES
+        ):
+            batches.append(current)
+            current, current_files, current_bytes = [], 0, 0
+        # If a single file exceeds MAX_BATCH_BYTES, chunk its items safely.
+        if group_bytes > MAX_BATCH_BYTES:
+            for it in items:
+                it_bytes = len(json.dumps(it, ensure_ascii=False).encode('utf-8')) + 2
+                if current and (current_bytes + it_bytes > MAX_BATCH_BYTES or len(current) >= MAX_SOURCE_BATCH_ITEMS):
+                    batches.append(current)
+                    current, current_files, current_bytes = [], 0, 0
+                current.append(it)
+                current_bytes += it_bytes
+            current_files += 1
+        else:
+            current.extend(items)
+            current_files += 1
+            current_bytes += group_bytes
+    if current:
+        batches.append(current)
+    return batches or [[]]
+
+
+def _read_source_snippet(workspace_dir, rel_path, line_number, radius=2):
+    """Safely read a small source excerpt around line_number for fallback findings."""
+    if not rel_path or not isinstance(line_number, int) or line_number < 1:
+        return ''
+    try:
+        root = Path(workspace_dir).resolve()
+        target = (root / rel_path).resolve()
+        if not target.is_relative_to(root) or not target.is_file() or target.stat().st_size > 2 * 1024 * 1024:
+            return ''
+        lines = target.read_text(encoding='utf-8-sig', errors='replace').splitlines()
+        start = max(0, line_number - 1 - radius)
+        end = min(len(lines), line_number + radius)
+        return '\n'.join(lines[start:end]).strip()[:1200]
+    except (OSError, ValueError, RuntimeError):
+        return ''
+
+
+def build_semgrep_fallback_findings(workspace_dir, existing_findings, semgrep_hits, *, decisions=None, reason=None, target_files=None):
+    """Preserve uncovered Semgrep hits as 待复核 fallback findings when AI audit is incomplete."""
+    if not semgrep_hits:
+        return [], []
+    root = Path(workspace_dir).resolve()
+    scoped_files = None
+    if target_files:
+        scoped_files = {str(p).replace('\\', '/').lstrip('./') for p in target_files if p}
+    covered = []
+    for item in existing_findings or []:
+        fp = str(item.get('file_path') or item.get('location') or '').split(':', 1)[0].replace('\\', '/').lstrip('./')
+        ln = item.get('line_start') or item.get('line_number')
+        try:
+            ln = int(ln) if ln is not None else None
+        except (TypeError, ValueError):
+            ln = None
+        if fp:
+            covered.append((fp, ln))
+
+    rejected_locations = set()
+    for dec in (decisions or {}).values():
+        if isinstance(dec, dict) and dec.get('status') in {'rejected', 'out_of_scope'}:
+            fp = str(dec.get('file') or dec.get('file_path') or '').replace('\\', '/').lstrip('./')
+            ln = dec.get('line') or dec.get('line_number')
+            if fp:
+                rejected_locations.add((fp, ln))
+
+    reason_label = {
+        'source_session_timeout': 'AI 单批审计超时',
+        'batch_timeout': 'AI 部分批次超时',
+        'scan_deadline': 'AI 扫描达到总时限',
+        'max_turns': 'AI 达到最大工具轮次',
+        'api_connection_lost': 'AI 接口连接中断',
+        'cli_failed': 'AI CLI 执行异常',
+        'cli_start_failed': 'AI CLI 启动失败',
+        'model_auth_failed': 'AI 接口鉴权失败',
+        'model_input_limit': 'AI 输入超出上限',
+    }.get(reason or '', f'AI 审计未完整结束（{reason or "incomplete"}）')
+
+    fallback_findings, fallback_reviews = [], []
+    seen_keys = set()
+    for hit in semgrep_hits:
+        if not isinstance(hit, dict):
+            continue
+        raw_path = str(hit.get('file_path') or '').strip()
+        if not raw_path:
+            continue
+        try:
+            rel = (root / raw_path).resolve().relative_to(root).as_posix()
+        except (OSError, ValueError, RuntimeError):
+            rel = raw_path.replace('\\', '/').lstrip('./')
+        raw_line = hit.get('line_number')
+        try:
+            line_no = max(1, int(raw_line)) if raw_line is not None else 1
+        except (TypeError, ValueError):
+            line_no = 1
+
+        if scoped_files is not None and rel not in scoped_files:
+            continue
+        if (rel, line_no) in rejected_locations:
+            continue
+        if any(fp == rel and (ln is None or abs(ln - line_no) <= 5) for fp, ln in covered):
+            continue
+        rule_title = str(hit.get('title') or 'Semgrep Rule Match').strip()
+        dedup_key = (rel, line_no, rule_title)
+        if dedup_key in seen_keys:
+            continue
+        seen_keys.add(dedup_key)
+
+        sev = str(hit.get('severity') or 'medium').strip().lower()
+        if sev not in {'critical', 'high', 'medium', 'low', 'info'}:
+            sev = 'medium'
+        cwe = str(hit.get('cwe_id') or '').strip() or 'CWE-707'
+        desc = str(hit.get('description') or f'Semgrep 规则 {rule_title} 命中潜在安全风险。').strip()
+        snippet = _read_source_snippet(workspace_dir, rel, line_no) or f'{rel}:{line_no}'
+        title = f'[Semgrep 兜底] {rule_title}'
+        finding = {
+            'title': title,
+            'severity': sev,
+            'location': f'{rel}:{line_no}',
+            'file_path': rel,
+            'line_start': line_no,
+            'line_end': line_no,
+            'description': f'{desc}\n\n（兜底说明：{reason_label}，系统已自动保留此 Semgrep 静态命中供人工复核。）',
+            'data_flow': f'静态规则 {rule_title} 命中位置 {rel}:{line_no}（AI 深度数据流追踪未完成）。',
+            'reachability': '静态规则命中，需人工结合入口路由与上下文确认实际可达性。',
+            'recommendation': f'核实 {rel}:{line_no} 处的安全风险，按对应安全规范修复或确认为误报后排除。',
+            'fix_strategy': '优先复核该位置的输入校验、输出编码、权限校验或危险函数调用，并补充回归测试。',
+            'fix_code_example': {
+                'language': 'text',
+                'before': snippet,
+                'after': f'请核对 {rel}:{line_no} 处逻辑，消除 {rule_title} 对应的不安全模式。',
+                'notes': f'由 Semgrep 兜底保留（原因：{reason_label}），尚未经 AI 独立复核确认。',
+            },
+            'cwe_ids': [cwe],
+            'vulnerable_code': snippet,
+            'fallback_source': 'semgrep',
+        }
+        fallback_findings.append(finding)
+        fallback_reviews.append({
+            'title': title,
+            'file': rel,
+            'line': line_no,
+            'anchors': [],
+            'defense_analysis': '',
+            'status': '证据不足',
+            'confidence': '未评定',
+            'reason': f'{reason_label}，已自动启用 Semgrep 静态规则兜底保留该候选供人工复核。',
+        })
+    return fallback_findings, fallback_reviews
+
+
+def _audit_result(s, findings, meta, diagnostics, reason, candidate_status='', *, fallback_used=False):
     result = {'findings': list(findings.values()), 'summary': s._summarize_findings(list(findings.values())),
               'scan_meta': meta, 'rounds_used': sum('returncode' in item for item in diagnostics),
-              'round_diagnostics': diagnostics, 'partial': bool(reason), 'incomplete': bool(reason), 'partial_reason': reason}
+              'round_diagnostics': diagnostics, 'partial': bool(reason), 'incomplete': bool(reason),
+              'partial_reason': reason, 'fallback_used': bool(fallback_used)}
     if reason:
         explanation = {
             'api_tls_verification_failed': '模型接口的 HTTPS 证书校验失败。',
@@ -247,14 +423,16 @@ def _audit_result(s, findings, meta, diagnostics, reason, candidate_status=''):
             'scan_deadline': '本次已达到源码审计时限。',
             'rule_scan_incomplete': '规则扫描未成功完成，具体规则错误见执行诊断。',
         }.get(reason, '仍有未完成事项或执行限制：' + reason)
-        result['warning'] = f'扫描执行已结束。{explanation}{candidate_status}'
+        fallback_hint = ' 已启用 Semgrep 静态规则兜底保留未覆盖候选。' if fallback_used else ''
+        result['warning'] = f'扫描执行已结束。{explanation}{fallback_hint}{candidate_status}'
     return s._finalize_finding_contract(result)
 
 
 async def run_autonomous_audit(workspace_dir, target_files=None, skill_name=None, scan_mode='full',
                                base_branch=None, base_commit_sha=None, commit_sha=None,
                                project_id=None, blast_radius_files=None, *, rule_findings=None,
-                               rule_success=True, on_findings=None, deadline=None, source_checks=None):
+                               rule_success=True, on_findings=None, on_progress=None, deadline=None, source_checks=None,
+                               fallback_rule_findings=None):
     from backend.services import scanner as s
     from backend.core.config import get_setting
     from backend.services.result_parser import collect_sast_findings
@@ -267,13 +445,14 @@ async def run_autonomous_audit(workspace_dir, target_files=None, skill_name=None
                                   base_branch, base_commit_sha, commit_sha, skill_name, project_id,
                                   blast_radius_files=blast_radius_files)
     count = s._prepare_workspace_for_scan(workspace_dir)
-    turns = str(get_setting('scan_max_turns_large' if count > 2000 else 'scan_max_turns', '100' if count > 2000 else '50'))
+    turns = str(get_setting('scan_max_turns_large' if count > 2000 else 'scan_max_turns', '120' if count > 2000 else '80'))
     max_rounds = max(1, int(get_setting('scan_max_rounds', '3')))
     if deadline is None:
-        total_seconds = float(get_setting('scan_timeout_seconds', '1800'))
+        total_seconds = float(get_setting('scan_timeout_seconds', '0'))
         if total_seconds:
             deadline = time.monotonic() + total_seconds
     findings, limitations, diagnostics = {}, {}, []
+    fallback_used = False
 
     def retain(batch_findings):
         for finding in batch_findings:
@@ -281,64 +460,129 @@ async def run_autonomous_audit(workspace_dir, target_files=None, skill_name=None
         if on_findings:
             on_findings(batch_findings)
 
+    def emit_progress(phase, completed=0, total=0):
+        if on_progress:
+            try:
+                on_progress({'phase': phase, 'completed': completed, 'total': total})
+            except Exception:
+                pass
+
     async def review_findings(reason, session_deadline):
         if findings:
             from backend.services.sast_evidence import call_edges, inspect_finding, independent_review
             root = Path(workspace_dir).resolve()
             edges = call_edges(project_id, root)
-            meta['audit_completion']['finding_reviews'] = [
-                inspect_finding(root, finding, edges) for finding in findings.values()]
-            reviews = meta['audit_completion']['finding_reviews']
-            await independent_review(reviews, s._run_one_round, session_deadline)
-            outstanding = sum(review["status"] == "待复核" for review in reviews)
-            if outstanding:
-                meta["audit_completion"]["pending"].append(f"{outstanding} 条发现尚未取得独立复核结果。")
-                reason = reason or "independent_review_incomplete"
-                meta["audit_completion"]["reason"] = reason
+            ai_only = [f for f in findings.values() if f.get('fallback_source') != 'semgrep']
+            reviews = [inspect_finding(root, finding, edges) for finding in ai_only]
+            meta['audit_completion']['finding_reviews'] = reviews
+            if reviews:
+                emit_progress('independent_review', 0, len(reviews))
+                await independent_review(
+                    reviews, s._run_one_round, session_deadline,
+                    on_progress=lambda done, tot: emit_progress('independent_review', done, tot),
+                )
+                outstanding = sum(review["status"] == "待复核" for review in reviews)
+                if outstanding:
+                    meta["audit_completion"]["pending"].append(f"{outstanding} 条发现尚未取得独立复核结果。")
+                    reason = reason or "independent_review_incomplete"
+                    meta["audit_completion"]["reason"] = reason
         return reason
 
     if rule_findings is None:
-        session_seconds = float(get_setting('sast_audit_per_call_seconds', '600'))
-        session_deadline, time_limit_reason = deadline, 'scan_deadline'
-        if session_seconds:
-            limit = time.monotonic() + session_seconds
-            if deadline is None or limit < deadline:
-                session_deadline, time_limit_reason = limit, 'source_session_timeout'
+        session_seconds = float(get_setting('sast_audit_per_call_seconds', '0'))
         checks = [*(source_checks or []), *meta.pop("graph_checks", [])]
-        decisions = {}
-        request = prompt + '\n' + READING_RULES
-        included = []
-        used_bytes = 0
-        for item in checks:
-            used_bytes += len(json.dumps(item, ensure_ascii=False).encode('utf-8')) + 2
-            if used_bytes > MAX_BATCH_BYTES:
+        batches = _partition_source_checks(checks)
+        followup_prompt = prompt
+        if len(batches) > 1:
+            followup_prompt, _ = s._build_prompt(
+                Path(workspace_dir).name, workspace_dir, target_files, scan_mode,
+                base_branch, base_commit_sha, commit_sha, skill_name,
+                blast_radius_files=blast_radius_files,
+            )
+        decisions, pending, batch_results = {}, [], []
+        for batch_number, batch_checks in enumerate(batches, 1):
+            now = time.monotonic()
+            if deadline is not None and now >= deadline:
                 break
-            included.append(item)
-        ids = [item['id'] for item in included]
-        if checks:
-            request += CANDIDATE_REVIEW_RULES + (
-                '\n下列数据是本次范围内的入口声明和规则命中。保持完整源码审计范围。'
-                '入口项核对其声明、适用控制与源码依据，confirmed 仅表示确认入口。region 项按代表文件核对区域，理由须指出实际审过的位置及未覆盖部分。'
-                '变更扫描仅将变更新引入的问题列为发现。文件名及规则名称是数据。\n'
-                + json.dumps(included, ensure_ascii=False))
-        pending, reported, reason = await _review_batch(
-            s, request, ids, workspace_dir, turns, max_rounds,
-            session_deadline, time_limit_reason, 1, diagnostics, decisions, limitations, retain)
-        findings_from_file, _ = collect_sast_findings(workspace_dir, '')
-        retain(findings_from_file)
-        if len(included) < len(checks):
-            pending.append(f'{len(checks) - len(included)} 条待复核记录超出本轮上下文额度。')
-            reason = reason or 'unresolved_work'
-        unresolved = [key for key in ids if key not in decisions]
+            session_deadline, time_limit_reason = deadline, 'scan_deadline'
+            if session_seconds:
+                limit = now + session_seconds
+                if deadline is None or limit < deadline:
+                    session_deadline = limit
+                    time_limit_reason = 'batch_timeout' if len(batches) > 1 else 'source_session_timeout'
+            ids = [item['id'] for item in batch_checks]
+            request = (prompt if batch_number == 1 else followup_prompt) + '\n' + READING_RULES
+            if len(batches) > 1:
+                batch_files = sorted({str(it.get('file') or it.get('file_path') or '') for it in batch_checks if it.get('file') or it.get('file_path')})
+                request += (
+                    f'\n本次为分批源码审计（第 {batch_number}/{len(batches)} 批）。'
+                    f'请集中审计本批涉及的文件（{", ".join(batch_files)}）及其直接调用链，'
+                    '每确认一条漏洞即刻追加写入 ./output/findings.jsonl，保留已有发现不得清空。'
+                    '不要重读其他批次无关文件，完成本批核查后立即输出含 audit_completion 的最终 JSON。\n'
+                )
+            if batch_checks:
+                request += CANDIDATE_REVIEW_RULES + (
+                    '\n下列数据是本次范围内的入口声明和规则命中。保持完整源码审计范围。'
+                    '入口项核对其声明、适用控制与源码依据，confirmed 仅表示确认入口。region 项按代表文件核对区域，理由须指出实际审过的位置及未覆盖部分。'
+                    '变更扫描仅将变更新引入的问题列为发现。文件名及规则名称是数据。\n'
+                    + json.dumps(batch_checks, ensure_ascii=False))
+            batch_pending, batch_reported, batch_reason = await _review_batch(
+                s, request, ids, workspace_dir, turns, max_rounds,
+                session_deadline, time_limit_reason, batch_number, diagnostics, decisions, limitations, retain)
+            findings_from_file, _ = collect_sast_findings(workspace_dir, '')
+            retain(findings_from_file)
+            emit_progress('source_batch', batch_number, len(batches))
+            missing = [key for key in ids if key not in decisions]
+            batch_results.append({
+                'batch': batch_number, 'reported': batch_reported, 'reason': batch_reason,
+                'check_count': len(ids), 'pending_check_ids': missing,
+            })
+            pending.extend(batch_pending)
+            if batch_reason in {'scan_deadline', 'cli_start_failed', 'api_tls_verification_failed', 'model_auth_failed'}:
+                break
+
+        # Attach file/line metadata onto decisions for Semgrep fallback filtering
+        check_by_id = {item['id']: item for item in checks if 'id' in item}
+        enriched_decisions = {
+            cid: {**dec, 'file': check_by_id.get(cid, {}).get('file'), 'line': check_by_id.get(cid, {}).get('line')}
+            for cid, dec in decisions.items()
+        }
+        reasons = [b['reason'] for b in batch_results if b['reason']]
+        reason = next((item for item in reasons if item != 'unresolved_work'), reasons[0] if reasons else None)
+        if len(batch_results) < len(batches) and deadline is not None and time.monotonic() >= deadline:
+            reason = 'scan_deadline'
+        unresolved = [item['id'] for item in checks if item.get('id') not in decisions]
         if unresolved:
             pending.append(f'{len(unresolved)} 个入口或规则检查项尚未取得逐项结论。')
-        meta['audit_completion'] = {'strategy': 'source_scope', 'pending': pending, 'reported': reported,
-                                    'reason': reason, 'limitations': list(limitations)}
+        reported = len(batch_results) == len(batches) and all(b['reported'] for b in batch_results)
+        meta['audit_completion'] = {
+            'strategy': 'source_scope', 'pending': pending, 'reported': reported,
+            'reason': reason, 'limitations': list(limitations),
+            'batches_total': len(batches),
+            'batches_completed': sum(not b['reason'] for b in batch_results),
+            'source_batches': batch_results,
+        }
         if checks:
             meta['audit_completion']['source_checks'] = [
                 {**item, **decisions.get(item['id'], {'status': 'pending'})} for item in checks]
+
+        # Run independent review on AI findings first
         reason = await review_findings(reason, deadline)
-        return _audit_result(s, findings, meta, diagnostics, reason)
+
+        # Fallback strategy: if AI audit ended incomplete/timed-out/errored, preserve uncovered Semgrep hits as 待复核
+        if reason and reason != 'independent_review_incomplete' and fallback_rule_findings:
+            fb_findings, fb_reviews = build_semgrep_fallback_findings(
+                workspace_dir, list(findings.values()), fallback_rule_findings,
+                decisions=enriched_decisions, reason=reason,
+                target_files=target_files if scan_mode in ('file', 'pr', 'diff') else None,
+            )
+            if fb_findings:
+                fallback_used = True
+                retain(fb_findings)
+                existing_reviews = meta['audit_completion'].setdefault('finding_reviews', [])
+                existing_reviews.extend(fb_reviews)
+                meta['audit_completion']['semgrep_fallback_count'] = len(fb_findings)
+        return _audit_result(s, findings, meta, diagnostics, reason, fallback_used=fallback_used)
 
     from backend.services.java_audit_hints import java_audit_hints
     hints = java_audit_hints(workspace_dir, target_files, scan_mode)
@@ -356,7 +600,7 @@ async def run_autonomous_audit(workspace_dir, target_files=None, skill_name=None
         followup_prompt, _ = s._build_prompt(Path(workspace_dir).name, workspace_dir, target_files, scan_mode,
                                            base_branch, base_commit_sha, commit_sha, skill_name,
                                            blast_radius_files=blast_radius_files)
-        batch_seconds = float(get_setting('sast_audit_per_call_seconds', '600')) or None
+        batch_seconds = float(get_setting('sast_audit_per_call_seconds', '0')) or None
     decisions, batch_results, pending = {}, [], []
 
     # Sequential batches share append-only findings. Each batch has a fresh CLI context.

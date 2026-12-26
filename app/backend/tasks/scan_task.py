@@ -1814,6 +1814,13 @@ def _execute_scan(self, task_id: int, project_name: str, scan_request_dict: dict
                     if state.get('execution_flow') == 'autonomous_cli':
                         existing['execution_flow'] = 'autonomous_cli'
                         existing['scan_activity'] = state
+                        phase = state.get('phase')
+                        done_u = int(state.get('stage_completed') or 0)
+                        tot_u = int(state.get('stage_total') or 0)
+                        if phase == 'source_batch' and tot_u > 0:
+                            task.progress = max(task.progress or 20, min(48, 20 + int(28 * done_u / tot_u)))
+                        elif phase == 'independent_review' and tot_u > 0:
+                            task.progress = max(task.progress or 50, min(88, 50 + int(38 * done_u / tot_u)))
                         task.summary = json.dumps(existing)
                         db.commit()
                         return
@@ -1826,7 +1833,10 @@ def _execute_scan(self, task_id: int, project_name: str, scan_request_dict: dict
 
                 def audit_findings(batch):
                     # Persist complete CLI finding records as they become available.
-                    normalized = [{**normalize_finding(f), 'source': 'ai'} for f in batch]
+                    normalized = [
+                        {**normalize_finding(f), 'source': 'semgrep' if f.get('fallback_source') == 'semgrep' else 'ai'}
+                        for f in batch
+                    ]
                     # Retain both versions in the scanner until final review, but
                     # avoid committing two competing classifications mid-write.
                     immediate = []
@@ -1857,6 +1867,7 @@ def _execute_scan(self, task_id: int, project_name: str, scan_request_dict: dict
                         audit_cancelled=audit_cancelled,
                         audit_findings=audit_findings,
                         audit_timeout_seconds=audit_timeout,
+                        fallback_rule_findings=semgrep_hits,
                     ))
                 finally:
                     # Deliver cancellation to suspended coroutines before closing the loop.
@@ -1929,7 +1940,9 @@ def _execute_scan(self, task_id: int, project_name: str, scan_request_dict: dict
                         error_messages.append(warning)
                 for f in ai_result.get("findings", []):
                     normalized = normalize_finding(f)
-                    normalized["source"] = "ai"
+                    normalized["source"] = (
+                        "semgrep" if f.get("fallback_source") == "semgrep" else "ai"
+                    )
                     all_findings.append(normalized)
 
                 # Track graph context usage from scanner

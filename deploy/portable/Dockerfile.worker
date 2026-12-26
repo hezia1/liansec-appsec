@@ -93,10 +93,10 @@ RUN --mount=type=cache,target=/root/.cache/pip \
     && /opt/semgrep-venv/bin/pip check \
     && ln -sf /opt/semgrep-venv/bin/semgrep /usr/local/bin/semgrep
 
-# Main worker Python dependencies.
+# Main worker Python dependencies (include setuptools/wheel so Python 3.12 venvs can resolve legacy sdists).
 COPY provenance/worker-python-native.lock.txt /tmp/worker.lock
 RUN --mount=type=cache,target=/root/.cache/pip \
-    pip install --timeout 120 --retries 5 -r /tmp/worker.lock \
+    pip install --timeout 120 --retries 5 -r /tmp/worker.lock setuptools wheel \
     && pip check \
     && rm -f /tmp/worker.lock
 

@@ -67,6 +67,7 @@ async def run_ai_scan(
     audit_findings=None,
     audit_timeout_seconds=None,
     source_checks=None,
+    fallback_rule_findings=None,
 ) -> dict:
     """Audit source through the CLI with bounded follow-up and lifecycle protection.
 
@@ -78,7 +79,7 @@ async def run_ai_scan(
     if not ai_state()["cli_ready"]:
         return {"error": "AI_NOT_CONFIGURED", "findings": [], "partial": True,
                 "incomplete": True, "partial_reason": "AI_NOT_CONFIGURED"}
-    timeout = float(get_setting("scan_timeout_seconds", "1800")) or None
+    timeout = float(get_setting("scan_timeout_seconds", "0")) or None
     if audit_timeout_seconds is not None:
         queue_budget = float(audit_timeout_seconds)
         timeout = queue_budget if timeout is None else min(timeout, queue_budget)
@@ -107,22 +108,48 @@ async def run_ai_scan(
         findings, _ = collect_sast_findings(workspace_dir, "")
         retain(findings)
 
-    from backend.services.autonomous_audit import run_autonomous_audit
+    from backend.services.autonomous_audit import (
+        build_semgrep_fallback_findings,
+        run_autonomous_audit,
+    )
+    stage_state = {"phase": None, "completed": 0, "total": 0}
+
+    def on_stage_progress(info):
+        if isinstance(info, dict):
+            stage_state.update(info)
+            if audit_progress:
+                elapsed = time.monotonic() - started
+                audit_progress({
+                    "execution_flow": "autonomous_cli",
+                    "phase": stage_state.get("phase") or ("results_saved" if retained else "cli_running"),
+                    "stage_completed": stage_state.get("completed", 0),
+                    "stage_total": stage_state.get("total", 0),
+                    "elapsed_seconds": int(elapsed),
+                    "findings_saved": len(saved_identities),
+                })
+
     started = time.monotonic()
     deadline = started + timeout - min(2.0, timeout / 10) if timeout is not None else None
     job = asyncio.create_task(run_autonomous_audit(
         workspace_dir, target_files, skill_name, scan_mode, base_branch,
         base_commit_sha, commit_sha, project_id, blast_radius_files,
         rule_findings=rule_findings, rule_success=rule_success, on_findings=retain,
-        deadline=deadline, source_checks=source_checks))
+        on_progress=on_stage_progress, deadline=deadline, source_checks=source_checks,
+        fallback_rule_findings=fallback_rule_findings))
     reason = None
     last_activity = -10.0
     try:
         while not job.done():
             elapsed = time.monotonic() - started
             if audit_progress and elapsed - last_activity >= 10:
-                audit_progress({"execution_flow": "autonomous_cli", "phase": "results_saved" if retained else "cli_running",
-                                "elapsed_seconds": int(elapsed), "findings_saved": len(saved_identities)})
+                audit_progress({
+                    "execution_flow": "autonomous_cli",
+                    "phase": stage_state.get("phase") or ("results_saved" if retained else "cli_running"),
+                    "stage_completed": stage_state.get("completed", 0),
+                    "stage_total": stage_state.get("total", 0),
+                    "elapsed_seconds": int(elapsed),
+                    "findings_saved": len(saved_identities),
+                })
                 last_activity = elapsed
             if audit_cancelled and audit_cancelled():
                 reason = "cancelled"
@@ -137,10 +164,34 @@ async def run_ai_scan(
             job.cancel()
             await asyncio.gather(job, return_exceptions=True)
             recover()
+            fallback_used = False
+            fallback_reviews = []
+            if reason != "cancelled" and fallback_rule_findings:
+                fb_findings, fb_reviews = build_semgrep_fallback_findings(
+                    workspace_dir, list(retained.values()), fallback_rule_findings, reason=reason,
+                    target_files=target_files if scan_mode in ("file", "pr", "diff") else None,
+                )
+                if fb_findings:
+                    fallback_used = True
+                    retain(fb_findings)
+                    fallback_reviews = fb_reviews
+            warning = (
+                "扫描达到时限，已保留当前发现并启用 Semgrep 静态规则兜底。"
+                if fallback_used else "扫描未完整结束，已保留当前发现。"
+            )
             result = {"findings": list(retained.values()), "partial": True,
                       "incomplete": True, "partial_reason": reason,
-                      "warning": "扫描未完整结束，已保留当前发现。",
+                      "fallback_used": fallback_used,
+                      "warning": warning,
                       "cancelled": reason == "cancelled"}
+            if fallback_reviews:
+                result["scan_meta"] = {
+                    "audit_completion": {
+                        "reason": reason,
+                        "finding_reviews": fallback_reviews,
+                        "semgrep_fallback_count": len(fallback_reviews),
+                    }
+                }
         else:
             result = job.result()
             retain(result.get("findings") or [])
