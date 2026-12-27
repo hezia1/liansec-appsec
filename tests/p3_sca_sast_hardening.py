@@ -40,7 +40,7 @@ from backend.services.sast_context_slicer import (  # noqa: E402
     slice_xml_context,
 )
 from backend.services.sast_entries import collect_entries  # noqa: E402
-from backend.services.sast_evidence import independent_review  # noqa: E402
+from backend.services.sast_evidence import adjudicate, independent_review  # noqa: E402
 
 
 class TestNvdVersionRangeGuard(unittest.TestCase):
@@ -605,6 +605,131 @@ class TestSastXmlSlicingMergeAndTimeoutRetry(unittest.TestCase):
         self.assertTrue(saw_retry_banner)
         self.assertEqual(saw_required_ids, [0, 1, 2])
         self.assertEqual(reviews[0]["status"], "支持")
+
+    def test_adjudicate_tier2_core_chain_support_and_refutation_guard(self) -> None:
+        candidate = {
+            "id": 0,
+            "claims": ["整体主张", "入口无注解", "调用服务", "敏感返回", "外围Mapper"],
+            "anchors": [
+                {"file": "A.java", "line": 10, "matched": True, "role": "input"},
+                {"file": "A.java", "line": 20, "matched": True, "role": "effect"},
+            ],
+            "flow_paths": [],
+            "source_context": [
+                {"file": "A.java", "line": 10, "quote": "@GetMapping"},
+                {"file": "A.java", "line": 20, "quote": "return secret;"},
+            ],
+        }
+        # 1) Main supported + 3/4 (75%) sub-claims supported + 2 co-cited matched anchors + 0 refutations -> 支持(中)
+        review_t2 = {"title": "整体主张", "anchors": candidate["anchors"], "status": "待复核"}
+        row_t2 = {
+            "counterevidence": "未提供 Mapper XML 全文",
+            "arguments": [
+                {"claim_id": 0, "outcome": "支持", "reason": "核心链路成立", "refs": [0, 1]},
+                {"claim_id": 1, "outcome": "支持", "reason": "ok", "refs": [0]},
+                {"claim_id": 2, "outcome": "支持", "reason": "ok", "refs": [0]},
+                {"claim_id": 3, "outcome": "支持", "reason": "ok", "refs": [1]},
+                {"claim_id": 4, "outcome": "证据不足", "reason": "未见 XML", "refs": []},
+            ],
+        }
+        self.assertIsNone(adjudicate(review_t2, candidate, row_t2))
+        self.assertEqual(review_t2["status"], "支持")
+        self.assertEqual(review_t2["confidence"], "中")
+        self.assertEqual(review_t2["adjudicated_claims"][0]["outcome"], "支持")
+
+        # 2) Any single 反证成立 MUST still immediately refute the finding (zero-FP guard)
+        review_refute = {"title": "整体主张", "anchors": candidate["anchors"], "status": "待复核"}
+        row_refute = {
+            "counterevidence": "存在拦截器",
+            "arguments": [
+                {"claim_id": 0, "outcome": "支持", "reason": "ok", "refs": [0, 1]},
+                {"claim_id": 1, "outcome": "支持", "reason": "ok", "refs": [0]},
+                {"claim_id": 2, "outcome": "支持", "reason": "ok", "refs": [0]},
+                {"claim_id": 3, "outcome": "支持", "reason": "ok", "refs": [1]},
+                {"claim_id": 4, "outcome": "反证成立", "reason": "实际有 @JsonIgnore", "refs": [1]},
+            ],
+        }
+        self.assertIsNone(adjudicate(review_refute, candidate, row_refute))
+        self.assertEqual(review_refute["status"], "反证成立")
+        self.assertEqual(review_refute["confidence"], "低")
+
+        # 3) Low sub-claim support (<70%, e.g. 2/4 = 50%) stays 部分成立 and downgrades claim 0
+        review_low = {"title": "整体主张", "anchors": candidate["anchors"], "status": "待复核"}
+        row_low = {
+            "counterevidence": "多项缺失",
+            "arguments": [
+                {"claim_id": 0, "outcome": "支持", "reason": "尝试支持", "refs": [0, 1]},
+                {"claim_id": 1, "outcome": "支持", "reason": "ok", "refs": [0]},
+                {"claim_id": 2, "outcome": "支持", "reason": "ok", "refs": [1]},
+                {"claim_id": 3, "outcome": "证据不足", "reason": "missing", "refs": []},
+                {"claim_id": 4, "outcome": "证据不足", "reason": "missing", "refs": []},
+            ],
+        }
+        self.assertIsNone(adjudicate(review_low, candidate, row_low))
+        self.assertEqual(review_low["status"], "部分成立")
+        self.assertEqual(review_low["adjudicated_claims"][0]["outcome"], "证据不足")
+
+    def test_persist_scan_finding_dicts_prunes_absorbed_streamed_duplicates(self) -> None:
+        try:
+            from sqlalchemy import create_engine
+            from sqlalchemy.orm import sessionmaker
+            from backend.db.models import Base, Project, ScanFinding, ScanTask
+            from backend.tasks.scan_task import _persist_scan_finding_dicts
+        except ImportError:
+            self.skipTest("sqlalchemy not installed on host")
+
+        engine = create_engine("sqlite:///:memory:")
+        Base.metadata.create_all(engine)
+        Session = sessionmaker(bind=engine)
+        db = Session()
+        try:
+            proj = Project(name="dedup_persist_unit", project_type="source")
+            db.add(proj)
+            db.flush()
+            task = ScanTask(project_id=proj.id, scan_type="sast", status="running")
+            db.add(task)
+            db.flush()
+            # Streamed pre-merge DB rows: winner + absorbed duplicate + user-marked FP on same file
+            f_win = ScanFinding(
+                scan_task_id=task.id, source="ai", title="全局异常处理器回显原始消息",
+                severity="MEDIUM", file_path="GlobalExceptionHandler.java", line_number=98,
+                cwe_id="CWE-209", description="short desc",
+            )
+            f_dup = ScanFinding(
+                scan_task_id=task.id, source="ai", title="全局异常处理器泄露内部异常细节",
+                severity="MEDIUM", file_path="GlobalExceptionHandler.java", line_number=98,
+                cwe_id="CWE-209", description="dup desc",
+            )
+            f_fp = ScanFinding(
+                scan_task_id=task.id, source="ai", title="人工已标误报项",
+                severity="LOW", file_path="GlobalExceptionHandler.java", line_number=50,
+                cwe_id="CWE-209", is_fp=True, fp_source="manual",
+            )
+            db.add_all([f_win, f_dup, f_fp])
+            db.commit()
+
+            final_findings = [{
+                "source": "ai",
+                "title": "全局异常处理器回显原始消息",
+                "severity": "MEDIUM",
+                "file_path": "GlobalExceptionHandler.java",
+                "line_number": 98,
+                "cwe_id": "CWE-209",
+                "description": "short desc\n\n[合并同文件同根因发现 (line 98)]: 全局异常处理器泄露内部异常细节",
+            }]
+            reviews = [{"file": "GlobalExceptionHandler.java", "line": 98, "title": "全局异常处理器回显原始消息", "status": "支持"}]
+            _persist_scan_finding_dicts(db, task, final_findings, workspace_dir=None, reviews=reviews)
+            db.commit()
+
+            remaining = db.query(ScanFinding).filter_by(scan_task_id=task.id).all()
+            titles = {r.title for r in remaining}
+            self.assertIn("全局异常处理器回显原始消息", titles)
+            self.assertNotIn("全局异常处理器泄露内部异常细节", titles)
+            self.assertIn("人工已标误报项", titles)
+            winner_row = next(r for r in remaining if r.title == "全局异常处理器回显原始消息")
+            self.assertIn("[合并同文件同根因发现", winner_row.description)
+        finally:
+            db.close()
 
 
 if __name__ == "__main__":

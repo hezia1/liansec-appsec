@@ -2621,6 +2621,40 @@ def _persist_scan_finding_dicts(
             retired.add(key)
         all_findings = [item for item in all_findings if finding_identity(item) not in retired]
 
+    # Prune pre-merged streamed AI rows that were absorbed into a surviving same-file finding
+    # during final merge_overlapping_findings() + independent_review() (never touch user-disposed rows).
+    if reviews:
+        final_ai_keys = set()
+        surviving_ai_files = set()
+        for item in all_findings:
+            if item.get("source") == "grype":
+                continue
+            norm_data = {k: item.get(k) for k in fields}
+            norm_data.update(
+                source=item.get("source", "unknown"),
+                title=item.get("title") or "",
+                file_path=item.get("file_path") or "",
+                package_version=item.get("package_version") or "",
+            )
+            final_ai_keys.add(finding_identity(norm_data))
+            if norm_data["source"] == "ai" and norm_data["file_path"]:
+                surviving_ai_files.add(norm_data["file_path"])
+        if final_ai_keys and surviving_ai_files:
+            for key in list(rows.keys()):
+                old = rows[key]
+                if (
+                    key not in final_ai_keys
+                    and old.source == "ai"
+                    and old.file_path in surviving_ai_files
+                    and old.status == "open"
+                    and not old.is_fp
+                    and not old.suppressed_at
+                    and not old.suppressed_by
+                    and not old.fp_source
+                ):
+                    db.delete(old)
+                    rows.pop(key, None)
+
     for item in all_findings:
         if item.get("source") == "grype":
             continue
@@ -2632,6 +2666,8 @@ def _persist_scan_finding_dicts(
         key = finding_identity(data)
         row = rows.get(key)
         if row is not None:
+            if data["description"] and len(data["description"]) > len(row.description or ""):
+                row.description = data["description"]
             incoming = rating_history(data["raw_json"], data["severity"])
             ratings = rating_history(row.raw_json, row.severity, *incoming)
             if len(ratings) < 2:

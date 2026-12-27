@@ -200,11 +200,13 @@ async def run_ai_scan(
                 }
         else:
             result = job.result()
-            retain(result.get("findings") or [])
-            combined = dict(retained)
-            for finding in result.get("findings") or []:
-                combined[_dedup_key(finding)] = finding
-            result["findings"] = list(combined.values())
+            final_findings = result.get("findings") or []
+            if final_findings:
+                # Normal completion already ran merge_overlapping_findings() + independent_review();
+                # keep the authoritative merged list instead of resurrecting pre-merged streamed duplicates.
+                result["findings"] = list(final_findings)
+            elif retained:
+                result["findings"] = list(retained.values())
         result["findings"] = merge_scan_ratings(result["findings"])
         result["summary"] = _summarize_findings(result["findings"])
         result.setdefault("scan_meta", {})["execution_flow"] = "autonomous_cli"
