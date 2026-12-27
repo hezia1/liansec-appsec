@@ -472,7 +472,8 @@ _MVC_ALSO_MENTIONED_RE = re.compile(
 _WEBSOCKET_ONLY_RE = re.compile(r"\bwebsocket\b", re.IGNORECASE)
 _TOMCAT_DISABLED_FEATURE_RE = re.compile(
     r"(?:\b(?:cgi|gci)\s+servlet\b|\bwebdav\b|\bajp\s+(?:connector|request|protocol)\b|"
-    r"\bssi\s+servlet\b|\bserver\s+side\s+includes?\b)",
+    r"\bssi\s+servlet\b|\bserver\s+side\s+includes?\b|"
+    r"\bh2c\b|\bcleartext\s+http/2\b|\bhttp/2\s+cleartext\b)",
     re.IGNORECASE,
 )
 _DEV_ONLY_PACKAGES = (
@@ -615,7 +616,7 @@ def detect_inapplicable_context(
         return True, "公告仅涉及 WebSocket 处理路径，而应用架构分析显示 websocket_entries=0 且源码无 WebSocket 引用"
 
     if ("tomcat-embed" in pkg or "tomcat-embed" in purl) and _TOMCAT_DISABLED_FEATURE_RE.search(desc):
-        return True, "公告限定于嵌入式 Tomcat 默认关闭的子特性（CGI Servlet / WebDAV / AJP / SSI）"
+        return True, "公告限定于嵌入式 Tomcat 默认关闭的子特性（CGI Servlet / WebDAV / AJP / SSI / h2c）"
 
     return False, None
 

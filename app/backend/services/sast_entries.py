@@ -30,9 +30,16 @@ JAVA_INPUTS = {
     "org.springframework.security.config.annotation.web.configuration.EnableWebSecurity": "Spring Security 全局鉴权配置",
 }
 _CONFIG_ENTRY_NAMES = re.compile(r"^(?:application(?:-[\w.-]+)?|bootstrap(?:-[\w.-]+)?)\.(?:ya?ml|properties)$", re.I)
-_CONFIG_SECURITY_LINE_RE = re.compile(
-    r"(?:knife4j|swagger|urlPatterns|druid|actuator|permitAll|production\s*:\s*false)",
-    re.I,
+# Collect at most one representative line per security config category per file so
+# noisy categories (e.g. multiple Druid/datasource lines) never crowd out later
+# security settings like xss.urlPatterns or knife4j.production.
+_CONFIG_SECURITY_CATEGORIES = (
+    ("API文档", re.compile(r"(?:\b(?:knife4j|swagger|springdoc|openapi)\b|production\s*:\s*false)", re.I)),
+    ("XSS过滤范围", re.compile(r"(?:\burlPatterns\b|\bxss\.excludes\b)", re.I)),
+    ("Druid控制台", re.compile(r"\b(?:druid|stat-view-servlet)\b", re.I)),
+    ("Actuator端点", re.compile(r"(?:\bactuator\b|management\.endpoints)", re.I)),
+    ("鉴权/密钥", re.compile(r"(?:\bpermitAll\b|security\.ignored|\ballowed-origins\b|\bjwt\b|token\.secret)", re.I)),
+    ("凭据配置", re.compile(r"^\s*[\w.-]*(?:password|secret|access-?key|api-?key)\s*[:=]\s*\S+", re.I)),
 )
 ANNOTATION = re.compile(r"@([a-zA-Z_$][\w$]*(?:\.[a-zA-Z_$][\w$]*)*)")
 IMPORT = re.compile(r"\bimport\s+([\w.]+(?:\*)?)\s*;")
@@ -158,11 +165,20 @@ def collect_entries(directory, scope=None):
                 source = data.decode("utf-8-sig")
                 if is_sec_config:
                     locations = set()
+                    seen_categories = set()
                     for ln, line_text in enumerate(source.splitlines(), 1):
-                        if _CONFIG_SECURITY_LINE_RE.search(line_text):
-                            locations.add((ln, "生产/安全配置项 · " + name))
-                            if len(locations) >= 4:
+                        stripped = line_text.lstrip()
+                        if not stripped or stripped.startswith(("#", "//")):
+                            continue
+                        for cat_label, cat_pat in _CONFIG_SECURITY_CATEGORIES:
+                            if cat_label in seen_categories:
+                                continue
+                            if cat_pat.search(line_text):
+                                locations.add((ln, f"生产/安全配置项({cat_label}) · {name}"))
+                                seen_categories.add(cat_label)
                                 break
+                        if len(seen_categories) >= len(_CONFIG_SECURITY_CATEGORIES):
+                            break
                     if not locations:
                         continue
                 else:

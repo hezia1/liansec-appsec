@@ -434,7 +434,12 @@ async def independent_review(
             rate_limit_retries = 0
             timeout_retries = 0
             attempt = 0
-            while attempt < 2 and pending:
+            while pending:
+                max_attempts = 3 if len(pending) == 1 else 2
+                if attempt >= max_attempts:
+                    if can_split and len(pending) > 1:
+                        split_children = [[item] for item in pending]
+                    break
                 if fatal_auth_event.is_set():
                     break
                 timeout = None if deadline is None else deadline - time.monotonic()
@@ -442,12 +447,26 @@ async def independent_review(
                     break
                 packet = []
                 for item in pending:
-                    record = {**item, "claims": [{"claim_id": i, "text": claim} for i, claim in enumerate(item["claims"])],
-                              "source_context": [{**line, "ref": i} for i, line in enumerate(item["source_context"])]}
+                    claim_ids = list(range(len(item["claims"])))
+                    record = {
+                        **item,
+                        "required_claim_count": len(claim_ids),
+                        "required_claim_ids": claim_ids,
+                        "claims": [{"claim_id": i, "text": claim} for i, claim in enumerate(item["claims"])],
+                        "source_context": [{**line, "ref": i} for i, line in enumerate(item["source_context"])],
+                    }
                     if attempt:
-                        record["correction"] = reviews[item["id"]]["reason"]
+                        record["correction"] = (
+                            f"{reviews[item['id']]['reason']} "
+                            f"请务必输出恰好 {len(claim_ids)} 条独立 arguments，claim_id 覆盖 {claim_ids}。"
+                        )
                     packet.append(record)
-                prompt = instructions + "材料：" + json.dumps(packet, ensure_ascii=False)
+                retry_banner = (
+                    "【格式纠偏重试】上一轮输出未通过逐项校验，请阅读每条记录中的 correction 与 required_claim_ids。"
+                    "务必在每条发现的 arguments 数组中为 required_claim_ids 中的每一个整数下标输出恰好 1 条独立对象，"
+                    "严禁合并、跳过或增减条数。"
+                ) if attempt else ""
+                prompt = instructions + retry_banner + "材料：" + json.dumps(packet, ensure_ascii=False)
                 try:
                     async with sem:
                         if fatal_auth_event.is_set():

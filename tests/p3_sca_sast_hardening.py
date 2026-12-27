@@ -163,7 +163,7 @@ class TestJavaPrefixPrecisionAndApplicabilityGuardrail(unittest.TestCase):
         self.assertEqual(prio_ws_active, "P0")
         self.assertTrue(adj_ws_active)
 
-        # Embedded Tomcat disabled-by-default CGI/WebDAV/AJP allows downgrade (when not KEV)
+        # Embedded Tomcat disabled-by-default CGI/WebDAV/AJP/h2c allows downgrade (when not KEV)
         ajp_summary = {
             "cve_id": "CVE-2026-78383",
             "package": "org.apache.tomcat.embed/tomcat-embed-core",
@@ -176,6 +176,26 @@ class TestJavaPrefixPrecisionAndApplicabilityGuardrail(unittest.TestCase):
         prio_ajp, _, adj_ajp = enforce_zero_fn_guardrail(ajp_summary, "P2", "嵌入式 Tomcat 默认未启用 AJP")
         self.assertEqual(prio_ajp, "P2")
         self.assertFalse(adj_ajp)
+
+        h2c_summary = {
+            "cve_id": "CVE-2026-135103",
+            "package": "org.apache.tomcat.embed/tomcat-embed-core",
+            "severity": "HIGH",
+            "title": "CVE-2026-135103 in tomcat-embed-core@9.0.102",
+            "description": "Allocation of Resources Without Limits or Throttling during h2c connection preface parsing in Apache Tomcat.",
+            "intel": {"in_kev": False},
+            "source_evidence": {"is_direct": False, "uses": [], "purl": "pkg:maven/org.apache.tomcat.embed/tomcat-embed-core@9.0.102"},
+        }
+        inapp_h2c, _ = detect_inapplicable_context(h2c_summary)
+        self.assertTrue(inapp_h2c)
+        prio_h2c, _, adj_h2c = enforce_zero_fn_guardrail(h2c_summary, "P2", "嵌入式 Tomcat 默认关闭 h2c")
+        self.assertEqual(prio_h2c, "P2")
+        self.assertFalse(adj_h2c)
+        # KEV must still override even for h2c
+        h2c_kev = {**h2c_summary, "intel": {"in_kev": True}}
+        prio_h2c_kev, _, adj_h2c_kev = enforce_zero_fn_guardrail(h2c_kev, "P2", "attempted downgrade")
+        self.assertEqual(prio_h2c_kev, "P1")
+        self.assertTrue(adj_h2c_kev)
 
         webflux_summary = {
             "cve_id": "CVE-2025-88888",
@@ -495,6 +515,96 @@ class TestSastXmlSlicingMergeAndTimeoutRetry(unittest.TestCase):
             # Config/advice entries must NOT inflate http_entries
             self.assertEqual(profile["exposure"]["http_entries"], 0)
             self.assertGreaterEqual(profile["exposure"]["config_reads"], 3)
+
+    def test_config_entry_category_bucketing_keeps_late_xss_url_patterns(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # Many Druid/password/Knife4j lines appear BEFORE xss.urlPatterns
+            cfg_lines = [
+                "spring:",
+                "  datasource:",
+                "    druid:",
+                "      stat-view-servlet:",
+                "        enabled: true",
+                "        login-username: admin",
+                "        login-password: secret1",
+                "      web-stat-filter:",
+                "        enabled: true",
+                "  redis:",
+                "    password: secret2",
+                "token:",
+                "  secret: weak-jwt-secret",
+                "knife4j:",
+                "  enable: true",
+                "  production: false",
+                "swagger:",
+                "  enabled: true",
+                "xss:",
+                "  enabled: true",
+                "  urlPatterns: /system/*,/monitor/*,/tool/*",
+            ]
+            (root / "application-prod.yml").write_text("\n".join(cfg_lines) + "\n", encoding="utf-8")
+
+            entries = collect_entries(root)
+            prod_items = [item for item in entries["items"] if item["file"] == "application-prod.yml"]
+            bases = {item["basis"] for item in prod_items}
+            xss_line = cfg_lines.index("  urlPatterns: /system/*,/monitor/*,/tool/*") + 1
+            self.assertTrue(any("XSS过滤范围" in b for b in bases), f"missing XSS category in {bases}")
+            self.assertIn(xss_line, {item["line"] for item in prod_items})
+            # Exposure classifier still treats categorized config entries as config_reads, not http_entries
+            profile = build_architecture_profile(root, entries_report=entries)
+            self.assertEqual(profile["exposure"]["http_entries"], 0)
+            self.assertEqual(profile["exposure"]["config_reads"], len(prod_items))
+
+    def test_claim_count_mismatch_triggers_focused_correction_retry(self) -> None:
+        reviews = [{
+            "title": "任意 BPMN 流程部署导致 RCE",
+            "status": "待复核",
+            "anchors": [{"file": "FlowDefinitionServiceImpl.java", "line": 132, "matched": True, "role": "sink"}],
+            "red_claims": ["完整主张", "环节1", "环节2"],
+            "flow_paths": [],
+            "source_context": [{"file": "FlowDefinitionServiceImpl.java", "line": 132, "quote": "repositoryService.createDeployment().deploy();"}],
+            "defense_analysis": "none",
+        }]
+        attempts = 0
+        saw_retry_banner = False
+        saw_required_ids = None
+
+        async def schema_flaky_run_round(prompt, work, max_turns, timeout, *, evidence_only=False):
+            nonlocal attempts, saw_retry_banner, saw_required_ids
+            attempts += 1
+            if "【格式纠偏重试】" in prompt:
+                saw_retry_banner = True
+            packet = json.loads(prompt.split("材料：", 1)[1])
+            saw_required_ids = packet[0].get("required_claim_ids")
+            if attempts < 3:
+                # Simulate model collapsing 3 claims into 1 argument on attempts 1 and 2
+                rows = [{
+                    "id": packet[0]["id"],
+                    "arguments": [{"claim_id": 0, "outcome": "支持", "reason": "collapsed", "refs": [0]}],
+                    "counterevidence": "none",
+                }]
+            else:
+                rows = [{
+                    "id": packet[0]["id"],
+                    "arguments": [
+                        {"claim_id": cid, "outcome": "支持", "reason": f"verified {cid}", "refs": [0]}
+                        for cid in packet[0]["required_claim_ids"]
+                    ],
+                    "counterevidence": "none",
+                }]
+            return {
+                "returncode": 0,
+                "stdout": json.dumps({"type": "result", "subtype": "success", "is_error": False, "structured_output": {"reviews": rows}}),
+                "stderr": "",
+                "hit_max_turns": False,
+            }
+
+        asyncio.run(independent_review(reviews, schema_flaky_run_round, deadline=None, concurrency=1, per_call_timeout=60))
+        self.assertEqual(attempts, 3)
+        self.assertTrue(saw_retry_banner)
+        self.assertEqual(saw_required_ids, [0, 1, 2])
+        self.assertEqual(reviews[0]["status"], "支持")
 
 
 if __name__ == "__main__":
