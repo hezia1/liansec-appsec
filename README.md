@@ -31,7 +31,7 @@
 | **软件供应链（SCA / SBOM）** | 生成 CycloneDX / SPDX 依赖清单，匹配已知漏洞、许可证合规与依赖路径追踪 | Syft · Grype · Trivy · Maven / Gradle / npm / Go / Cargo |
 | **容器与基础设施（IaC）** | 审计 Dockerfile、Kubernetes YAML、Terraform 等配置风险 | Checkov · TFLint · Kubesec · Trivy |
 | **Agent 与扩展审计** | 对 Skill、MCP Server、插件与 AI Agent 做静态规则检查、可选模型复核及隔离沙箱动态行为记录 | 独立精简 Sandbox 容器（非 root、`cap_drop: ALL`） |
-| **渗透测试工作区** | 集成独立运行的 CyberStrikeAI 原生工作区，提供交互式渗透对话、工具链调用、任务队列与多格式报告导出 | CyberStrikeAI（锁定基线 `664de13`）· Nuclei · httpx · Subfinder · Nmap · SQLMap · Feroxbuster |
+| **渗透测试工作区** | 集成独立运行的 CyberStrikeAI 原生工作区，提供交互式渗透对话、自动工具可用性对账、项目一键关联、渗透发现同步至主站漏洞台账与多格式报告导出 | CyberStrikeAI（锁定基线 `664de13`）· Nuclei · httpx · Subfinder · Nmap · SQLMap · Feroxbuster（可选 `PENTEST_TOOLS=kali` 扩展至 50+ 工具） |
 | **安全态势与报告中心** | 去重漏洞台账、SLA 处置时限追踪、项目组拓扑关联、SRC 报告导入与周期验证、Markdown / Word / Excel / 公开分享报告 | PostgreSQL 16 · Redis 7 · RBAC 模块权限组 · OIDC 单点登录 |
 
 ## 界面预览
@@ -132,11 +132,32 @@ flowchart LR
 | `LIANSEC_PENTEST_PORT` | `18681` | 渗透测试独立工作区端口 |
 | `AI_EXTERNAL_ENABLED` | `true` | 外部 AI 模型分析开关；默认开启，由用户在界面手动填写自己的模型地址与密钥（纯离线内网可设为 `false` 彻底禁止外部模型调用） |
 | `INCLUDE_MULTI_JDK` | `false` | Worker 构建参数：设为 `true` 后追加 Temurin JDK 11 / 17，用于兼容老版本 Gradle 6/7 的 Java 依赖动态解析（默认仅内置 JDK 21） |
-| `PENTEST_TOOLS` | `core` | 渗透镜像工具集：`core` 为精简核心工具集（默认）；设为 `kali` 可构建完整 Kali 扩展工具集 |
+| `PENTEST_TOOLS` | `core` | 渗透镜像工具集：`core` 为默认轻量 Web/API 核心工具集（15 项开箱即用工具，未安装扩展工具自动隐藏）；设为 `kali` 可构建扩展 Kali CLI 工具集（50+ 项工具，详见下方说明） |
 | `WORKER_CONCURRENCY` | `2` | 常规扫描 Worker 并发数 |
 | `SANDBOX_WORKER_CONCURRENCY` | `2` | Agent 沙箱 Worker 并发数 |
 
-修改构建参数（`INCLUDE_MULTI_JDK` 或 `PENTEST_TOOLS`）后，执行 `docker compose build worker` 或 `docker compose build pentest && docker compose up -d` 生效。
+修改构建参数（`INCLUDE_MULTI_JDK` 或 `PENTEST_TOOLS`）后，执行 `docker compose build worker` 或 `docker compose build pentest && docker compose up -d pentest` 生效。
+
+### 渗透测试工具集档位说明（`core` vs `kali`）
+
+为保持默认克隆部署镜像精简、构建迅速，渗透容器采用**两档可选构建 + 启动期工具可用性自动对账**机制：
+
+| 档位 | `PENTEST_TOOLS=core`（默认） | `PENTEST_TOOLS=kali`（按需重建启用） |
+| --- | --- | --- |
+| **基础镜像与体积** | `debian:bookworm-slim`（精简轻量，构建快） | `kalilinux/kali-rolling`（扩展工具集，需额外磁盘空间与构建时间） |
+| **已启用工具数** | **15 项核心工具**（其余未安装工具自动隐藏，避免 AI Agent 误调缺失命令空转） | **50+ 项 CLI 实战工具**（在 `core` 基础上自动解锁全部新装工具） |
+| **覆盖能力与工具清单** | 常规 Web / API / 网络渗透闭环：`nmap`、`subfinder`、`httpx`、`feroxbuster`（内置 446 条 Web/API 路径字典）、`nuclei`（默认禁用静默更新）、`sqlmap`、`http-framework-test`、`dnslog`、`execute-python-script`（内置 `httpx`/`requests`/`bs4`/`pyjwt`/`cryptography`/`lxml` 与 `venv`）、`strings`、`objdump`、`xxd`、`exec` | 在 `core` 基础上追加：<br>• **深度 Web/API**：`ffuf`、`gobuster`、`dirsearch`、`nikto`、`katana`、`dalfox`、`arjun`、`paramspider`、`amass`、`dnsenum`、`fierce`、`wafw00f`、`whatweb`、`wpscan`、`xsser`、`dotdotpwn`、`wordlists`<br>• **网络/内网/口令**：`hydra`、`masscan`、`rustscan`、`arp-scan`、`nbtscan`、`netexec`、`smbmap`、`enum4linux-ng`、`impacket`、`responder`、`rpcclient`、`bloodhound.py`、`john`、`hashcat`<br>• **二进制与取证 CLI**：`radare2`、`gdb`、`pwntools`、`ROPgadget`、`ropper`、`checksec`、`binwalk`、`exiftool`、`foremost`、`steghide` |
+
+**如何切换到完整 `kali` 渗透工具集（无需重装主站，不丢失历史数据）：**
+
+```bash
+# 1. 在 .env 中将 PENTEST_TOOLS=core 修改为 PENTEST_TOOLS=kali
+# 2. 仅重新构建并重启 pentest 容器即可：
+docker compose build pentest && docker compose up -d pentest
+```
+
+> [!TIP]
+> 渗透容器启动时会自动执行工具可用性对账：在 `core` 模式下因缺少二进制而自动禁用的工具会记录状态，切换到 `kali` 镜像重启后，已有 `pentest-data` 数据卷会自动将这些新装工具恢复为启用状态，同时保留你在界面中手动关闭的自定义设置。此外，在主站项目详情页可直接一键创建并关联渗透工作区项目，并将渗透发现同步回主站「漏洞台账」参与 SLA 与 ASPM 风险评分。
 
 ## 模型接入与安全边界
 

@@ -1,5 +1,18 @@
 # 更新日志（Changelog）
 
+## Unreleased — 渗透测试专项加固、主站闭环联动与性能修复
+
+### 渗透测试引擎与工具链加固
+- **补齐 Python 渗透运行环境**：在 `Dockerfile.pentest`（`core` 与 `kali` 两档）补齐 `python3-venv`、`python3-httpx`、`python3-requests`、`python3-urllib3`、`python3-bs4`、`python3-yaml`、`python3-lxml`、`python3-jwt`、`python3-cryptography`、`python3-charset-normalizer`、`python3-chardet`、`binutils` 与 `xxd`，修复 `http-framework-test`、`dnslog` 及 `execute-python-script` 开箱缺依赖报错。
+- **工具可用性自动对账与运行时守卫**：新增 Go 运行时探测 `LianSecToolAvailable` 与启动期对账脚本 `reconcile-pentest-tools.py`，自动隐藏当前镜像未安装的扩展工具（`core` 默认自动禁用 65 个缺失工具、保留 15 个可用工具），切换 `PENTEST_TOOLS=kali` 重建后在已有 `pentest-data` 卷上自动恢复启用，同时保留用户手动关闭项。
+- **内置 `httpx` MCP 工具、默认字典与防静默更新**：新增 `httpx.yaml` 与 446 条 Web/API 路径内置字典 `wordlists/common.txt`；默认启用 `feroxbuster`（带 `--no-state --quiet` 与内置字典）；为 `nuclei` 注入 `-duc -nc` 禁止静默更新检查；将容器 `HOME` 持久化至 `/app/data/pentest/home`；剥离 `/usr/bin/ping` 文件能力属性并配置 `net.ipv4.ping_group_range` 支持非特权 ICMP Ping；构建期全量执行全部 5 个 Go 集成测试包。
+- **补齐 `PENTEST_TOOLS=kali` 扩展工具集**：在 `runtime-kali` 补入 40+ 款已验证的 Kali 官方源 CLI 实战工具（Web 深度爬虫/参数发现/XSS、内网协议/口令审计、二进制与取证 CLI），并在 `README.md` / `README_EN.md` / `docs/ARCHITECTURE.md` / `.env.example` 明确两档差异与切换重编说明。
+
+### 主站 ↔ 渗透工作区闭环联动与缺陷修复
+- **项目一键关联与渗透发现入账**：新增 `POST /api/pentest/projects/{project_id}/binding/auto` 支持一键创建并关联原生渗透项目；新增 `POST /api/pentest/projects/{project_id}/findings/sync-to-ledger` 将渗透发现幂等同步至主站 `ProjectVulnerability` 台账，并在 `risk_rollup.py` / `risk_scoring.py` 中纳入渗透发现分类与 ASPM 风险评分（人工对照确认权重 `2.0x`）。
+- **选择器体验、跨端口主题与安全头**：渗透报告新增项目会话下拉选择（`GET /api/pentest/reports/projects/{project_id}/conversations`）；证据引用新增 SAST/Agent 发现搜索选择（`GET /api/pentest/projects/{project_id}/source-candidates`）；实现主站 `:18677` 与渗透工作区 `:18681` 浅色/深色主题双向同步及返回来源项目导航；修复 Nginx 子 `location` 丢失安全响应头与反代 HTTPS Cookie `Secure` 标志判定。
+- **主站前端回归与查询性能修复**：恢复项目详情页缺失的 `<ProjectAssets />` 八大工作区标签页（漏洞台账、软件供应链、安全图谱、项目知识、成员、运行环境、项目技能、项目设置）；修复漏洞台账来源筛选中文映射；将 `get_all_project_risks` 与 `project_summaries` 改造为批量预取与窗口聚合，消除仪表盘与态势页 N+1 查询。
+
 ## v1.0.0 — 便携精简一体发布版
 
 ### 容器与便携部署

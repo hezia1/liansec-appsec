@@ -29,4 +29,6 @@
 ## 关键构建参数
 
 - **`INCLUDE_MULTI_JDK`**（默认 `false`）：主站 Worker 默认内置 OpenJDK 21，已覆盖绝大多数 Java/Maven/Gradle 项目；若需扫描依赖老版本 Gradle 6/7 的遗留 Java 项目，可在 `.env` 中设为 `true` 后重新构建 `worker` 镜像。
-- **`PENTEST_TOOLS`**（默认 `core`）：渗透工作区默认打包 Nuclei、httpx、Subfinder、Feroxbuster、Nmap、SQLMap 等轻量核心工具；若需要完整 Kali 扩展工具集，可设为 `kali` 后重新构建 `pentest` 镜像。
+- **`PENTEST_TOOLS`**（默认 `core`）：
+  - `core`（默认）：基于 `debian:bookworm-slim` 构建轻量核心 Web/API 工具集（共启用 15 项开箱即用工具：Nuclei、httpx、Subfinder、Feroxbuster + 内置 Web/API 字典、Nmap、SQLMap、http-framework-test、dnslog、Python PoC/venv 环境等）；容器启动时自动对账，将当前镜像未安装二进制的扩展工具临时隐藏，避免 AI Agent 误调用缺失命令。
+  - `kali`（扩展完整集）：基于 `kalilinux/kali-rolling` 预装 50+ 项 Kali CLI 安全工具（补充 ffuf、gobuster、dirsearch、nikto、katana、dalfox、arjun、amass、wafw00f、wpscan、hydra、masscan、netexec、impacket、responder、smbmap、radare2、gdb、pwntools、john、hashcat、binwalk、exiftool 等）。在 `.env` 设为 `PENTEST_TOOLS=kali` 并执行 `docker compose build pentest && docker compose up -d pentest` 后，启动对账会自动将新装工具重新激活，无需重置 `pentest-data` 数据卷。

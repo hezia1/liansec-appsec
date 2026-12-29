@@ -41,6 +41,11 @@ class PortableBuildIntegrityTests(unittest.TestCase):
             self.assertNotIn("local-security-", content, f"{name} must not depend on private local snapshots")
             self.assertNotIn("liansec-hexstrike:", content, f"{name} must not depend on private hexstrike snapshots")
 
+        pentest_df = (portable_dir / "Dockerfile.pentest").read_text(encoding="utf-8")
+        self.assertIn("FROM --platform=linux/amd64 kalilinux/kali-rolling AS runtime-kali", pentest_df)
+        for pkg in ("katana", "dalfox", "hydra", "impacket-scripts", "radare2", "python3-httpx", "python3-venv"):
+            self.assertIn(pkg, pentest_df, f"Dockerfile.pentest missing expected package {pkg}")
+
     def test_init_env_generates_unique_secrets_and_protects_existing(self):
         import importlib.util
         spec = importlib.util.spec_from_file_location("init_env", ROOT / "scripts/init-env.py")

@@ -29,7 +29,7 @@ All container images are built cleanly from public official base images with pin
 - **Software Supply Chain (SCA / SBOM)**: Syft SBOM generation, Grype & Trivy vulnerability matching, license inventory, and dependency path analysis.
 - **Container & IaC Security**: Checkov, TFLint, Kubesec, and Trivy checks for Dockerfiles, Kubernetes manifests, and Terraform.
 - **AI Agent & Extension Audit**: Static rules, optional model review, and isolated non-root sandbox (`cap_drop: ALL`) runtime inspection for Skills, MCP servers, plugins, and AI agents.
-- **Native Pentest Workspace**: Integrated CyberStrikeAI workspace (pinned commit `664de13`) with session bridging, isolated credentials/volumes, and Markdown/DOCX/XLSX report exports.
+- **Native Pentest Workspace**: Integrated CyberStrikeAI workspace (pinned commit `664de13`) with session bridging, automatic tool-availability reconciliation, one-click platform project binding, syncing pentest findings into the main Vulnerability Ledger / ASPM risk score, isolated credentials/volumes, and Markdown/DOCX/XLSX report exports.
 - **Governance & Reporting**: Deduplicated finding ledger, SLA tracking, project group topology, SRC report inbox & periodic verification, RBAC permission groups, and OIDC SSO.
 
 ## Screenshots
@@ -73,12 +73,23 @@ Open the web console:
 docker compose --profile init-dbs run --rm init-dbs
 ```
 
-### Optional Build Variants
+### Optional Build Variants (`core` vs `kali` Pentest Toolkit)
 
 Set in `.env` before running `docker compose build`:
 
 - `INCLUDE_MULTI_JDK=true` — Adds Temurin JDK 11 & 17 to the scan worker for legacy Gradle 6/7 Java projects (default builds with JDK 21 only).
-- `PENTEST_TOOLS=kali` — Switches the pentest runtime from the slim `core` toolset to the extended Kali pentest toolset.
+- `PENTEST_TOOLS=core` *(default)* vs `PENTEST_TOOLS=kali`:
+  - **`core` (default, slim)**: Ships **15 ready-to-run Web/API & network tools** (`nmap`, `subfinder`, `httpx`, `feroxbuster` with bundled 446-path Web/API wordlist, `nuclei` with update-check disabled, `sqlmap`, `http-framework-test`, `dnslog`, `execute-python-script` with preinstalled `httpx`/`requests`/`bs4`/`pyjwt`/`cryptography`/`lxml` & `venv`, `strings`, `objdump`, `xxd`, `exec`). Uninstalled extended tools are automatically hidden at container startup so the AI agent never wastes turns calling missing binaries.
+  - **`kali` (extended CLI suite)**: Builds on `kalilinux/kali-rolling` with **50+ CLI security tools**, adding deep Web/API tools (`ffuf`, `gobuster`, `dirsearch`, `nikto`, `katana`, `dalfox`, `arjun`, `paramspider`, `amass`, `dnsenum`, `fierce`, `wafw00f`, `whatweb`, `wpscan`, `xsser`, `wordlists`), network/intranet/password tools (`hydra`, `masscan`, `rustscan`, `netexec`, `smbmap`, `enum4linux-ng`, `impacket`, `responder`, `rpcclient`, `bloodhound.py`, `john`, `hashcat`), and binary/forensics tools (`radare2`, `gdb`, `pwntools`, `ROPgadget`, `ropper`, `checksec`, `binwalk`, `exiftool`, `foremost`, `steghide`).
+
+To enable the full Kali pentest toolset without rebuilding the rest of the stack or losing `pentest-data` history:
+
+```bash
+# Set PENTEST_TOOLS=kali in .env, then rebuild only the pentest service:
+docker compose build pentest && docker compose up -d pentest
+```
+
+On restart, the startup reconciler automatically re-enables newly installed tools on existing `pentest-data` volumes while preserving any tools you manually disabled in the UI.
 
 ## Repository Layout
 
