@@ -99,6 +99,8 @@ def category(v, label, verified):
         return "已核验修复" if (v.project_id,v.fixed_by_scan_id) in verified else "修复未核验"
     if v.source == "ai":
         return label or "未完成检查"
+    if v.source == "pentest":
+        return label or "待复核"
     if v.source in ("sca","grype") or v.source_class == "sca":
         return "依赖公告"
     return "其他来源"
@@ -114,10 +116,25 @@ def describe(db, rows, *, details=True):
     result = {}
     for v in rows:
         label = labels.get(v.id)
+        if v.source == "pentest":
+            verdict_val = getattr(v, "dast_verdict", None)
+            if verdict_val == "verified_exploitable":
+                label = "已确认"
+            elif verdict_val == "tested_not_exploitable":
+                label = "已排除"
+            else:
+                label = "待复核"
         kind = category(v,label,verified)
         record = {"risk_category":kind,"result_scope":label or kind}
         if kind in ("待复核","未完成检查") or (label or "").startswith(("待复核","未完成检查")):
-            record["review_note"] = notes.get(v.id) or explanation(None,None)
+            if v.source == "pentest":
+                record["review_note"] = {
+                    "原因": "源自渗透测试工作区，尚未完成平台人工证据对照确认。",
+                    "已有依据": "已从绑定的渗透工作区同步原始发现记录。",
+                    "缺少证据": "在项目「漏洞证据与对照」中留存观测与对照证据并提交人工确认。",
+                }
+            else:
+                record["review_note"] = notes.get(v.id) or explanation(None,None)
         if kind == "修复未核验":
             record.setdefault("review_note", {"原因":"台账标记了修复，但缺少成功的定向复测记录。",
                 "已有依据":"保留原始处置状态。","缺少证据":"与本条风险关联的修复验证结果。"})

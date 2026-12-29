@@ -55,6 +55,9 @@ server {
         proxy_read_timeout 3600s;
         proxy_set_header Accept-Encoding "";
         add_header Cache-Control $liansec_native_cache_control always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header Referrer-Policy "same-origin" always;
+        add_header X-Frame-Options "SAMEORIGIN" always;
         sub_filter 'vulnerability-download.js?v=20261030-2' 'vulnerability-download.js?v=20261118-reports-1';
         sub_filter_once on;
     }
@@ -127,6 +130,7 @@ server {
         add_header Cache-Control "public, max-age=31536000, immutable";
         add_header X-Content-Type-Options "nosniff" always;
         add_header Referrer-Policy "same-origin" always;
+        add_header X-Frame-Options "SAMEORIGIN" always;
     }
 
     location / {
@@ -179,10 +183,12 @@ server {
         proxy_buffering off;
         proxy_read_timeout 3600s;
         add_header Cache-Control $liansec_native_cache_control always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header Referrer-Policy "same-origin" always;
         sub_filter 'vulnerability-download.js?v=20261030-2' 'vulnerability-download.js?v=20261118-reports-1';
         sub_filter 'data-i18n="vulnerabilityPage.statReports">上报记录<' 'data-i18n="vulnerabilityPage.statReports">总漏洞数<';
-        sub_filter '</head>' '<link rel="stylesheet" href="/liansec-studio.css?v=20261225"></head>';
-        sub_filter '</body>' '<script src="/liansec-navigation.js?v=20261225" data-main-port="${LIANSEC_PORT}"></script></body>';
+        sub_filter '</head>' '<link rel="stylesheet" href="/liansec-studio.css?v=20261229"></head>';
+        sub_filter '</body>' '<script src="/liansec-navigation.js?v=20261229" data-main-port="${LIANSEC_PORT}"></script></body>';
         sub_filter_once on;
     }
 }

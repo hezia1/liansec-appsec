@@ -101,9 +101,10 @@ _SOURCE_TO_CLASS: dict[str, str] = {
     "sca": "sca",
     # Imported external reports
     "imported": "imported",
-    # DAST family
+    # DAST / Pentest family
     "dast": "dast",
     "dast-zap": "dast",
+    "pentest": "dast",
 }
 
 

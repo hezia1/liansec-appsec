@@ -29,6 +29,7 @@ export const extraLabels:Record<string,string>={
 const values:Record<string,Record<string,string>>={
  role:{admin:'管理员',user:'普通用户',viewer:'只读角色',owner:'项目所有者',editor:'项目编辑者',module_admin:'模块管理员',module_user:'可操作',module_viewer:'只读'},
  status:{false_positive:'误报',confirmed:'已确认',ignored:'已忽略',queued:'排队中',unknown:'未知',partial:'部分完成',success:'成功',error:'出错',skipped:'已跳过',pending:'排队中',running:'运行中',completed:'已完成',completed_partial:'部分完成',failed:'失败',cancelled:'已取消',cancelling:'正在取消',open:'待处理',fixed:'已修复',suppressed:'已抑制',accepted_risk:'已接受风险',proposed:'待审阅',applied:'已应用',rejected:'已驳回',replaced:'已替代',rolled_back:'已回滚',active:'启用',inactive:'停用',ready:'配置已就绪',not_configured:'尚未配置',draft:'草稿',awaiting_review:'等待审阅',awaiting_credentials:'等待凭据',timeout:'超时'},
+ source:{ai:'AI 源码审计',sast:'源码审计',semgrep:'Semgrep 规则',gitleaks:'密钥检测',grype:'Grype 依赖扫描',sca:'软件供应链',pentest:'渗透测试',dast:'动态测试','dast-zap':'DAST 扫描',imported:'外部导入','audit-report':'审计报告','ai-security-audit':'AI 安全审计',trivy:'Trivy 检查',checkov:'Checkov 检查',kubesec:'Kubesec 检查',tflint:'TFLint 检查',container_iac:'容器与基础设施'},
  severity:{CRITICAL:'严重',HIGH:'高危',MEDIUM:'中危',LOW:'低危',INFO:'信息项',INFORMATIONAL:'信息项'},
  provider:{openai:'OpenAI 兼容接口',anthropic:'Anthropic 兼容接口'},protocol:{openai:'OpenAI 兼容接口',anthropic:'Anthropic 兼容接口'},
  mode:{generic:'通用技能',project:'项目专用技能',external:'使用模型服务',disabled:'已停用模型调用'},

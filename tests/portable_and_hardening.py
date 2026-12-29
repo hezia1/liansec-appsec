@@ -73,6 +73,103 @@ class PortableBuildIntegrityTests(unittest.TestCase):
         self.assertIn("X-Forwarded-Proto $scheme;", tpl)
         self.assertIn("map $http_upgrade $connection_upgrade", tpl)
         self.assertIn("${LIANSEC_PORT}", tpl)
+        # Child locations with add_header must not drop parent security headers.
+        self.assertGreaterEqual(tpl.count('add_header X-Content-Type-Options "nosniff" always;'), 6)
+        self.assertGreaterEqual(tpl.count('add_header Referrer-Policy "same-origin" always;'), 6)
+
+    def test_shell_scripts_use_lf_line_endings(self):
+        targets = [
+            ROOT / "deploy/managed-tool",
+            ROOT / "engines/pentest/integration/entrypoint.sh",
+            *sorted((ROOT / "deploy/portable").glob("*.sh")),
+        ]
+        for path in targets:
+            self.assertTrue(path.is_file(), f"Missing script {path}")
+            self.assertNotIn(b"\r\n", path.read_bytes(), f"CRLF detected in {path}")
+
+    def test_pentest_engine_assembly_and_integration_assets(self):
+        import json
+        import subprocess
+
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = subprocess.run(
+                [sys.executable, str(ROOT / "scripts/prepare-pentest-engine.py"), "--dest", tmp, "--portable", "--overwrite"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, msg=proc.stderr or proc.stdout)
+            payload = json.loads(proc.stdout.strip().splitlines()[-1])
+            self.assertTrue(payload.get("upstream_hashes_verified"))
+
+            ctx = Path(tmp)
+            src = ctx / "source"
+            for rel in (
+                "tools/httpx.yaml",
+                "internal/security/liansec_tool_availability.go",
+                "internal/security/liansec_tool_availability_test.go",
+                "internal/database/liansec_execution_audit_test.go",
+                "internal/handler/liansec_timeout_test.go",
+                "internal/handler/liansec_result_review_test.go",
+                "internal/handler/liansec_result_review_model_test.go",
+                "internal/app/liansec_project_context_test.go",
+                "internal/report/liansec_vulnerability_export_test.go",
+                "internal/handler/liansec_vulnerability_export_handler_test.go",
+            ):
+                self.assertTrue((src / rel).is_file(), f"Missing assembled file {rel}")
+            self.assertTrue((ctx / "wordlists/common.txt").is_file())
+            self.assertTrue((ctx / "reconcile-pentest-tools.py").is_file())
+
+            ferox = (src / "tools/feroxbuster.yaml").read_text(encoding="utf-8")
+            self.assertIn("enabled: true", ferox)
+            self.assertIn("--no-state", ferox)
+            self.assertIn("/opt/liansec-pentest/wordlists/common.txt", ferox)
+
+            nuclei = (src / "tools/nuclei.yaml").read_text(encoding="utf-8")
+            self.assertIn("-duc", nuclei)
+
+            executor = (src / "internal/security/executor.go").read_text(encoding="utf-8")
+            self.assertIn("LianSecToolAvailable(&e.config.Tools[i])", executor)
+            self.assertIn("!LianSecToolAvailable(&toolConfig)", executor)
+
+    def test_reconcile_pentest_tools_auto_disable_and_recover(self):
+        spec = importlib.util.spec_from_file_location(
+            "reconcile_pentest_tools",
+            ROOT / "engines/pentest/integration/reconcile-pentest-tools.py",
+        )
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tpl = root / "tpl"
+            run = root / "run"
+            (tpl / "tools").mkdir(parents=True)
+            (run / "tools").mkdir(parents=True)
+
+            (tpl / "tools/httpx.yaml").write_text('name: "httpx"\ncommand: "httpx"\nenabled: true\n', encoding="utf-8")
+            (tpl / "tools/feroxbuster.yaml").write_text('name: "feroxbuster"\ncommand: "feroxbuster"\nargs: ["--no-state"]\nenabled: true\n', encoding="utf-8")
+            (run / "tools/feroxbuster.yaml").write_bytes((ROOT / "engines/pentest/upstream/tools/feroxbuster.yaml").read_bytes())
+            (run / "tools/ffuf.yaml").write_text('name: "ffuf"\ncommand: "ffuf"\nenabled: true\n', encoding="utf-8")
+            (run / "tools/manual_off.yaml").write_text('name: "manual_off"\ncommand: "nmap"\nenabled: false\n', encoding="utf-8")
+            (run / "tools/metasploit.yaml").write_text('name: "metasploit"\ncommand: "python3"\nenabled: true\n', encoding="utf-8")
+
+            core_bins = {"httpx", "feroxbuster", "nmap", "python3"}
+            res1 = mod.reconcile_tools(run, tpl, which=lambda b: f"/usr/bin/{b}" if b in core_bins else None, has_module=lambda _: True)
+            self.assertEqual(res1["seeded"], 1)
+            self.assertEqual(res1["upgraded"], 1)
+            self.assertIn("enabled: true", (run / "tools/httpx.yaml").read_text(encoding="utf-8"))
+            self.assertIn("--no-state", (run / "tools/feroxbuster.yaml").read_text(encoding="utf-8"))
+            self.assertIn("enabled: false", (run / "tools/ffuf.yaml").read_text(encoding="utf-8"))
+            self.assertIn("enabled: false", (run / "tools/metasploit.yaml").read_text(encoding="utf-8"))
+            self.assertIn("enabled: false", (run / "tools/manual_off.yaml").read_text(encoding="utf-8"))
+
+            # Switching to a fuller image automatically re-enables auto-disabled tools, not manual_off.
+            kali_bins = core_bins | {"ffuf"}
+            res2 = mod.reconcile_tools(run, tpl, which=lambda b: f"/usr/bin/{b}" if b in kali_bins else None, has_module=lambda _: True)
+            self.assertEqual(res2["reenabled"], 1)
+            self.assertIn("enabled: true", (run / "tools/ffuf.yaml").read_text(encoding="utf-8"))
+            self.assertIn("enabled: false", (run / "tools/manual_off.yaml").read_text(encoding="utf-8"))
 
 
 class SecurityAndPerfHardeningTests(unittest.TestCase):
@@ -184,6 +281,14 @@ class SecurityAndPerfHardeningTests(unittest.TestCase):
         allowed, retry = _check_memory(key, max_requests=3, window_seconds=60)
         self.assertFalse(allowed)
         self.assertGreaterEqual(retry, 1)
+
+    @unittest.skipUnless(HAS_BACKEND_DEPS, "Requires backend runtime dependencies (run inside backend container or venv)")
+    def test_pentest_source_class_is_dast_and_never_swept(self):
+        from backend.services.vuln_reconciler import _SOURCE_TO_CLASS, _SWEEP_SOURCES_BY_TASK_ACTION
+
+        self.assertEqual(_SOURCE_TO_CLASS.get("pentest"), "dast")
+        for bucket in _SWEEP_SOURCES_BY_TASK_ACTION.values():
+            self.assertNotIn("pentest", bucket)
 
 
 if __name__ == "__main__":

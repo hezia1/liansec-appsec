@@ -3,7 +3,7 @@
 Multi-dimensional scoring model:
   SAST (open findings by severity, confirmed vulns get boost)
   + SCA (AI-denoised P0-P3 priorities)
-  + VulnTest (verified > unverified, severity)
+  + VulnTest / Pentest (verified > unverified, severity)
   × Age factor (older unresolved vulns = higher risk)
   + Confirmation boost (audit-confirmed / verified vulns escalate score)
 
@@ -15,7 +15,7 @@ Design principles:
   - Confirmed findings (audit imports, verified vulns) carry extra weight
 """
 
-import json
+from collections import defaultdict
 import logging
 from datetime import datetime
 
@@ -23,8 +23,8 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from backend.db.models import (
-    ScanTask, ScanFinding, Project, ProjectVulnerability,
-    ProjectSBOM, SBOMComponent, SCAVulnerability,
+    ScanTask, Project, ProjectVulnerability,
+    ProjectSBOM, SCAVulnerability,
     VulnTest, VulnTestFinding,
 )
 
@@ -55,7 +55,7 @@ VULN_TEST_SOFT_CAP = 25
 
 # Confirmed finding sources get a multiplier on their severity weight
 CONFIRMED_SOURCE_MULTIPLIER = 1.2  # audit-report, imported findings
-VERIFIED_VULN_MULTIPLIER = 2.0     # VulnTest verified findings
+VERIFIED_VULN_MULTIPLIER = 2.0     # VulnTest / human-verified pentest findings
 
 # SAST sources considered valid (including audit imports)
 SAST_SOURCES = ["ai", "sast", "imported", "audit-report", "ai-security-audit"]
@@ -72,15 +72,7 @@ GRADE_THRESHOLDS = [
 CONFIRMED_SOURCES = {"audit-report", "ai-security-audit", "imported"}
 
 
-def calculate_project_risk(db: Session, project_id: int, branch: str = "main") -> dict:
-    """Calculate composite risk score for a project.
-
-    Returns: {score, grade, sast, sca, vuln_test, breakdown, finding_counts, last_scan_at}
-    """
-    sast = _score_sast(db, project_id, branch)
-    sca = _score_sca(db, project_id)
-    vt = _score_vuln_test(db, project_id)
-
+def _combine_risk_score(sast: dict, sca: dict, vt: dict, last_completed_at) -> dict:
     raw_score = sast["sub_score"] + sca["sub_score"] + vt["sub_score"]
 
     # Age factor: oldest unresolved vuln across all sources
@@ -89,7 +81,7 @@ def calculate_project_risk(db: Session, project_id: int, branch: str = "main") -
 
     score = min(100, int(raw_score * age_factor))
 
-    # Without VulnTest verification, cap the score — unverified risk shouldn't top out
+    # Without VulnTest/Pentest verification, cap the score — unverified risk shouldn't top out
     if vt["sub_score"] == 0:
         score = min(80, score)
 
@@ -98,14 +90,6 @@ def calculate_project_risk(db: Session, project_id: int, branch: str = "main") -
         if score < threshold:
             grade = g
             break
-
-    # Last scan time
-    latest_scan = (
-        db.query(ScanTask)
-        .filter_by(project_id=project_id, status="completed")
-        .order_by(ScanTask.completed_at.desc())
-        .first()
-    )
 
     return {
         "score": score,
@@ -119,80 +103,38 @@ def calculate_project_risk(db: Session, project_id: int, branch: str = "main") -
             "age_days": oldest_days,
         },
         "finding_counts": sast.get("counts", {}),
-        "last_scan_at": latest_scan.completed_at.isoformat() if latest_scan and latest_scan.completed_at else None,
+        "last_scan_at": last_completed_at.isoformat() if last_completed_at else None,
     }
 
 
-def _score_sast(db: Session, project_id: int, branch: str) -> dict:
-    """SAST sub-score from ProjectVulnerability or ScanFinding.
-
-    Confirmed findings (audit-report, imported) get a multiplier because
-    they represent human-verified vulnerabilities, not auto-scan noise.
-    """
+def _compute_sast_score(open_vulns: list, records: dict, now: datetime) -> dict:
     counts = {"critical": 0, "high": 0, "medium": 0, "low": 0, "info": 0}
     oldest_first_seen = None
     has_confirmed = False
+    raw = 0.0
 
-    # Query open vulns across all branches (projects use main/master/feature branches)
-    # Don't filter by branch — risk score should reflect total project exposure
-    open_vulns = (
-        db.query(ProjectVulnerability)
-        .filter_by(project_id=project_id)
-        .filter(ProjectVulnerability.source.in_(SAST_SOURCES))
-        .all()
-    )
+    for v in open_vulns:
+        if v.status != "open" or records[v.id]["risk_category"] == "已排除":
+            continue
+        sev = (v.adjusted_severity or v.severity or "").lower()
+        if sev in counts:
+            counts[sev] += 1
+        sev_w = SEVERITY_WEIGHTS.get(sev.upper(), 0)
+        if v.source in CONFIRMED_SOURCES:
+            has_confirmed = True
+            raw += sev_w * CONFIRMED_SOURCE_MULTIPLIER
+        else:
+            raw += sev_w
+        if v.first_seen_at and (oldest_first_seen is None or v.first_seen_at < oldest_first_seen):
+            oldest_first_seen = v.first_seen_at
 
-    from backend.services.risk_rollup import canonical, describe
-    open_vulns = canonical(open_vulns)
-    records = describe(db,open_vulns,details=False)
-    if open_vulns:
-        raw = 0.0
-        for v in open_vulns:
-            if v.status!="open" or records[v.id]["risk_category"]=="已排除":
-                continue
-            sev = (v.adjusted_severity or v.severity or "").lower()
-            if sev in counts:
-                counts[sev] += 1
-            sev_w = SEVERITY_WEIGHTS.get(sev.upper(), 0)
-            # Confirmed sources (audit imports) get boosted weight
-            if v.source in CONFIRMED_SOURCES:
-                has_confirmed = True
-                raw += sev_w * CONFIRMED_SOURCE_MULTIPLIER
-            else:
-                raw += sev_w
-            if v.first_seen_at and (oldest_first_seen is None or v.first_seen_at < oldest_first_seen):
-                oldest_first_seen = v.first_seen_at
-    else:
-        raw = 0.0
-
-    # Confirmed findings can push past the soft cap (up to 60)
     cap = 60 if has_confirmed else SAST_SOFT_CAP
     sub_score = min(cap, raw)
-    age_days = (datetime.utcnow() - oldest_first_seen).days if oldest_first_seen else 0
-
+    age_days = max(0, (now - oldest_first_seen).days) if oldest_first_seen else 0
     return {"sub_score": round(sub_score, 1), "counts": counts, "age_days": age_days, "confirmed": has_confirmed}
 
 
-def _score_sca(db: Session, project_id: int) -> dict:
-    """SCA sub-score from SCAVulnerability (uses AI priority when available)."""
-    # Get latest SBOM for this project
-    sbom = (
-        db.query(ProjectSBOM)
-        .filter_by(project_id=project_id)
-        .order_by(ProjectSBOM.created_at.desc())
-        .first()
-    )
-    if not sbom:
-        return {"sub_score": 0, "total": 0, "p0": 0, "p1": 0, "p2": 0, "p3": 0, "unscored": 0, "age_days": 0}
-
-    # Note: fix_state="fixed" in Grype means a fix version EXISTS, not that
-    # the project has applied it. All vulns in the SBOM are still present.
-    vulns = (
-        db.query(SCAVulnerability)
-        .filter_by(sbom_id=sbom.id)
-        .all()
-    )
-
+def _compute_sca_score(vulns: list, now: datetime) -> dict:
     if not vulns:
         return {"sub_score": 0, "total": 0, "p0": 0, "p1": 0, "p2": 0, "p3": 0, "unscored": 0, "age_days": 0}
 
@@ -205,7 +147,6 @@ def _score_sca(db: Session, project_id: int) -> dict:
         if v.ai_priority and v.ai_priority in p_counts:
             p_counts[v.ai_priority] += 1
         else:
-            # No AI denoise yet: fall back to severity weight
             unscored += 1
             unscored_sev_score += SEVERITY_WEIGHTS.get((v.severity or "").upper(), 0)
 
@@ -215,7 +156,7 @@ def _score_sca(db: Session, project_id: int) -> dict:
     ai_score = sum(SCA_PRIORITY_WEIGHTS.get(p, 0) * c for p, c in p_counts.items())
     raw = ai_score + unscored_sev_score
     sub_score = min(SCA_SOFT_CAP, raw)
-    age_days = (datetime.utcnow() - oldest_created).days if oldest_created else 0
+    age_days = max(0, (now - oldest_created).days) if oldest_created else 0
 
     return {
         "sub_score": round(sub_score, 1),
@@ -229,16 +170,8 @@ def _score_sca(db: Session, project_id: int) -> dict:
     }
 
 
-def _score_vuln_test(db: Session, project_id: int) -> dict:
-    """Vuln test sub-score. Verified findings weight 2x."""
-    findings = (
-        db.query(VulnTestFinding)
-        .join(VulnTest)
-        .filter(VulnTest.project_id == project_id)
-        .all()
-    )
-
-    if not findings:
+def _compute_vuln_test_score(legacy_findings: list, pentest_vulns: list, now: datetime) -> dict:
+    if not legacy_findings and not pentest_vulns:
         return {"sub_score": 0, "total": 0, "verified": 0, "unverified": 0, "age_days": 0}
 
     raw = 0.0
@@ -246,9 +179,9 @@ def _score_vuln_test(db: Session, project_id: int) -> dict:
     unverified_count = 0
     oldest_created = None
 
-    for f in findings:
+    for f in legacy_findings:
         sev_w = SEVERITY_WEIGHTS.get((f.severity or "").upper(), 0)
-        multiplier = 2.0 if f.verified else 1.0
+        multiplier = VERIFIED_VULN_MULTIPLIER if f.verified else 1.0
         raw += sev_w * multiplier
         if f.verified:
             verified_count += 1
@@ -257,26 +190,192 @@ def _score_vuln_test(db: Session, project_id: int) -> dict:
         if f.created_at and (oldest_created is None or f.created_at < oldest_created):
             oldest_created = f.created_at
 
+    for v in pentest_vulns:
+        if v.status != "open" or v.is_fp:
+            continue
+        sev = (v.adjusted_severity or v.severity or "").upper()
+        sev_w = SEVERITY_WEIGHTS.get(sev, 0)
+        is_verified = getattr(v, "dast_verdict", None) == "verified_exploitable"
+        multiplier = VERIFIED_VULN_MULTIPLIER if is_verified else 1.0
+        raw += sev_w * multiplier
+        if is_verified:
+            verified_count += 1
+        else:
+            unverified_count += 1
+        seen_at = v.first_seen_at or v.created_at
+        if seen_at and (oldest_created is None or seen_at < oldest_created):
+            oldest_created = seen_at
+
+    total = verified_count + unverified_count
+    if total == 0:
+        return {"sub_score": 0, "total": 0, "verified": 0, "unverified": 0, "age_days": 0}
+
     sub_score = min(VULN_TEST_SOFT_CAP, raw)
-    age_days = (datetime.utcnow() - oldest_created).days if oldest_created else 0
+    age_days = max(0, (now - oldest_created).days) if oldest_created else 0
 
     return {
         "sub_score": round(sub_score, 1),
-        "total": len(findings),
+        "total": total,
         "verified": verified_count,
         "unverified": unverified_count,
         "age_days": age_days,
     }
 
 
+def calculate_project_risk(db: Session, project_id: int, branch: str = "main") -> dict:
+    """Calculate composite risk score for a project.
+
+    Returns: {score, grade, sast, sca, vuln_test, breakdown, finding_counts, last_scan_at}
+    """
+    now = datetime.utcnow()
+    sast = _score_sast(db, project_id, branch, now=now)
+    sca = _score_sca(db, project_id, now=now)
+    vt = _score_vuln_test(db, project_id, now=now)
+
+    latest_scan = (
+        db.query(ScanTask)
+        .filter_by(project_id=project_id, status="completed")
+        .order_by(ScanTask.completed_at.desc())
+        .first()
+    )
+
+    return _combine_risk_score(
+        sast,
+        sca,
+        vt,
+        latest_scan.completed_at if latest_scan else None,
+    )
+
+
+def _score_sast(db: Session, project_id: int, branch: str, *, now: datetime | None = None) -> dict:
+    """SAST sub-score from ProjectVulnerability."""
+    from backend.services.risk_rollup import canonical, describe
+
+    open_vulns = (
+        db.query(ProjectVulnerability)
+        .filter_by(project_id=project_id)
+        .filter(ProjectVulnerability.source.in_(SAST_SOURCES))
+        .all()
+    )
+    open_vulns = canonical(open_vulns)
+    records = describe(db, open_vulns, details=False)
+    return _compute_sast_score(open_vulns, records, now or datetime.utcnow())
+
+
+def _score_sca(db: Session, project_id: int, *, now: datetime | None = None) -> dict:
+    """SCA sub-score from SCAVulnerability (uses AI priority when available)."""
+    sbom = (
+        db.query(ProjectSBOM)
+        .filter_by(project_id=project_id)
+        .order_by(ProjectSBOM.created_at.desc())
+        .first()
+    )
+    if not sbom:
+        return {"sub_score": 0, "total": 0, "p0": 0, "p1": 0, "p2": 0, "p3": 0, "unscored": 0, "age_days": 0}
+
+    vulns = db.query(SCAVulnerability).filter_by(sbom_id=sbom.id).all()
+    return _compute_sca_score(vulns, now or datetime.utcnow())
+
+
+def _score_vuln_test(db: Session, project_id: int, *, now: datetime | None = None) -> dict:
+    """Vuln test & pentest sub-score. Verified findings weight 2x."""
+    from backend.services.risk_rollup import canonical
+
+    legacy_findings = (
+        db.query(VulnTestFinding)
+        .join(VulnTest)
+        .filter(VulnTest.project_id == project_id)
+        .all()
+    )
+    pentest_vulns = canonical(
+        db.query(ProjectVulnerability)
+        .filter_by(project_id=project_id, source="pentest")
+        .all()
+    )
+    return _compute_vuln_test_score(legacy_findings, pentest_vulns, now or datetime.utcnow())
+
+
 def get_all_project_risks(db: Session, project_ids: list[int]) -> list[dict]:
-    """Calculate risk for multiple projects, sorted by score descending."""
+    """Calculate risk for multiple projects in bounded bulk queries, sorted by score descending."""
+    if not project_ids:
+        return []
+
+    from backend.services.risk_rollup import canonical, describe
+
+    now = datetime.utcnow()
+    projects = db.query(Project).filter(Project.id.in_(project_ids)).all()
+    if not projects:
+        return []
+    valid_ids = [p.id for p in projects]
+
+    # 1. Bulk load SAST & Pentest ProjectVulnerabilities once.
+    all_pvs = canonical(
+        db.query(ProjectVulnerability)
+        .filter(
+            ProjectVulnerability.project_id.in_(valid_ids),
+            ProjectVulnerability.source.in_([*SAST_SOURCES, "pentest"]),
+        )
+        .all()
+    )
+    sast_by_project: dict[int, list] = defaultdict(list)
+    pentest_by_project: dict[int, list] = defaultdict(list)
+    sast_rows: list = []
+    for v in all_pvs:
+        if v.source == "pentest":
+            pentest_by_project[v.project_id].append(v)
+        else:
+            sast_by_project[v.project_id].append(v)
+            sast_rows.append(v)
+    sast_records = describe(db, sast_rows, details=False) if sast_rows else {}
+
+    # 2. Bulk load latest ProjectSBOM per project and its SCAVulnerabilities.
+    sbom_rank = func.row_number().over(
+        partition_by=ProjectSBOM.project_id,
+        order_by=(ProjectSBOM.created_at.desc(), ProjectSBOM.id.desc()),
+    )
+    latest_sbom_subq = (
+        db.query(ProjectSBOM.id.label("sbom_id"), ProjectSBOM.project_id.label("project_id"), sbom_rank.label("rn"))
+        .filter(ProjectSBOM.project_id.in_(valid_ids))
+        .subquery()
+    )
+    sbom_to_project = {
+        row.sbom_id: row.project_id
+        for row in db.query(latest_sbom_subq.c.sbom_id, latest_sbom_subq.c.project_id)
+        .filter(latest_sbom_subq.c.rn == 1)
+        .all()
+    }
+    sca_by_project: dict[int, list] = defaultdict(list)
+    if sbom_to_project:
+        for sca_v in db.query(SCAVulnerability).filter(SCAVulnerability.sbom_id.in_(list(sbom_to_project))).all():
+            pid = sbom_to_project.get(sca_v.sbom_id)
+            if pid is not None:
+                sca_by_project[pid].append(sca_v)
+
+    # 3. Bulk load legacy VulnTestFindings.
+    legacy_vt_by_project: dict[int, list] = defaultdict(list)
+    for finding, pid in (
+        db.query(VulnTestFinding, VulnTest.project_id)
+        .join(VulnTest, VulnTest.id == VulnTestFinding.vuln_test_id)
+        .filter(VulnTest.project_id.in_(valid_ids))
+        .all()
+    ):
+        legacy_vt_by_project[pid].append(finding)
+
+    # 4. Bulk load latest completed ScanTask timestamp per project.
+    last_completed_by_project = dict(
+        db.query(ScanTask.project_id, func.max(ScanTask.completed_at))
+        .filter(ScanTask.project_id.in_(valid_ids), ScanTask.status == "completed")
+        .group_by(ScanTask.project_id)
+        .all()
+    )
+
     results = []
-    for pid in project_ids:
-        project = db.query(Project).filter_by(id=pid).first()
-        if not project:
-            continue
-        risk = calculate_project_risk(db, pid)
+    for project in projects:
+        pid = project.id
+        sast = _compute_sast_score(sast_by_project.get(pid, []), sast_records, now)
+        sca = _compute_sca_score(sca_by_project.get(pid, []), now)
+        vt = _compute_vuln_test_score(legacy_vt_by_project.get(pid, []), pentest_by_project.get(pid, []), now)
+        risk = _combine_risk_score(sast, sca, vt, last_completed_by_project.get(pid))
         risk["project_id"] = pid
         risk["project_name"] = project.name
         results.append(risk)

@@ -1,4 +1,5 @@
 import { useUIVersion } from './ui-version';
+import { ProjectAssets } from './assets';
 import { ProjectManagement } from './project-management';
 import { Batches } from './batch';
 import { AgentAuditDrawer, AuditQueued } from './agent-flow';
@@ -118,7 +119,10 @@ export function ProjectDetail({ id }: {
     return <>
         <Link className="breadcrumb" href="/projects">← 全部项目</Link>
         <Heading eyebrow="PROJECT WORKSPACE" title={project?.name||'项目详情'} actions={project&&<>
-            {identity.can('vuln_tests')&&<Link href={`/projects/${id}/pentest-evidence`}>漏洞证据与对照</Link>}
+            {identity.can('vuln_tests')&&<>
+                <Link className="button secondary" href={`/pentest?project=${id}`}>渗透测试 ↗</Link>
+                <Link className="button secondary" href={`/projects/${id}/pentest-evidence`}>漏洞证据与对照</Link>
+            </>}
             {modern?(editor&&<button className="secondary" onClick={()=>setManaging(true)}>项目操作</button>):management}
             {editor&&(identity.canWrite('scans')||identity.canWrite('agent_scan'))&&<button onClick={()=>setScanning(true)}>运行扫描</button>}
         </>}/>
@@ -139,6 +143,7 @@ export function ProjectDetail({ id }: {
                 {!modern&&<section className="panel"><div className="panel-title"><h2>上传源码</h2></div>{editor?uploadForm:<p className="subtitle">上传需要此项目的编辑权限。{members.error?'成员权限信息暂时无法读取。':''}</p>}</section>}
             </div>
             {identity.can('scans')&&<LatestProjectReports key={id} id={id}/>}
+            <ProjectAssets key={id} id={id} editor={!!editor} owner={owner}/>
         </>}</State>
         {modern&&uploading&&editor&&<Dialog title={project?.local_path?'替换源码':'上传源码'} close={()=>{if(!busy)setUploading(false);}}>{uploadForm}</Dialog>}
         {modern&&managing&&editor&&<Dialog title="项目操作" close={()=>setManaging(false)}><div className="actions">{management}</div></Dialog>}

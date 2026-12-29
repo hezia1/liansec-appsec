@@ -90,14 +90,24 @@ async def global_overview(
     total_imported_reports = db.query(ImportedReport).count()
     total_imported_findings = db.query(ImportedFinding).count()
 
-    # Vuln tests count
+    # Vuln tests / synced pentest findings count
     total_vuln_tests = db.query(VulnTest).filter(VulnTest.project_id.in_(accessible)).count()
-    total_vuln_test_findings = (
+    legacy_vt_findings = (
         db.query(VulnTestFinding)
         .join(VulnTest)
         .filter(VulnTest.project_id.in_(accessible))
         .count()
     )
+    synced_pentest_findings = (
+        db.query(ProjectVulnerability)
+        .filter(
+            ProjectVulnerability.project_id.in_(accessible),
+            ProjectVulnerability.source == "pentest",
+            ProjectVulnerability.is_fp.isnot(True),
+        )
+        .count()
+    )
+    total_vuln_test_findings = legacy_vt_findings + synced_pentest_findings
 
     # Recent 7 days activity
     seven_days_ago = datetime.utcnow() - timedelta(days=7)
@@ -147,29 +157,58 @@ async def project_summaries(
     )
 
     from backend.services.risk_rollup import overview
-    _, by_project = overview(db, [p.id for p in projects])
+    from backend.services.risk_scoring import get_all_project_risks
+
+    project_ids = [p.id for p in projects]
+    if not project_ids:
+        return []
+
+    _, by_project = overview(db, project_ids)
+
+    scan_counts = dict(
+        db.query(ScanTask.project_id, func.count(ScanTask.id))
+        .filter(ScanTask.project_id.in_(project_ids))
+        .group_by(ScanTask.project_id)
+        .all()
+    )
+    scan_rank = func.row_number().over(
+        partition_by=ScanTask.project_id,
+        order_by=(ScanTask.created_at.desc(), ScanTask.id.desc()),
+    )
+    latest_scan_subq = (
+        db.query(
+            ScanTask.project_id.label("project_id"),
+            ScanTask.created_at.label("created_at"),
+            ScanTask.status.label("status"),
+            scan_rank.label("rn"),
+        )
+        .filter(ScanTask.project_id.in_(project_ids))
+        .subquery()
+    )
+    last_scans = {
+        row.project_id: (row.created_at, row.status)
+        for row in db.query(
+            latest_scan_subq.c.project_id,
+            latest_scan_subq.c.created_at,
+            latest_scan_subq.c.status,
+        )
+        .filter(latest_scan_subq.c.rn == 1)
+        .all()
+    }
+
+    try:
+        risks_by_project = {item["project_id"]: item for item in get_all_project_risks(db, project_ids)}
+    except Exception:
+        logger.exception("Bulk project risk calculation failed in project_summaries")
+        risks_by_project = {}
+
     result = []
     for p in projects:
         severity_counts = by_project[p.id]["severity_counts"]
         total_open = by_project[p.id]["total_open"]
-
-        # Total scans
-        total_scans = db.query(ScanTask).filter_by(project_id=p.id).count()
-
-        # Last scan
-        last_scan = (
-            db.query(ScanTask)
-            .filter_by(project_id=p.id)
-            .order_by(ScanTask.created_at.desc())
-            .first()
-        )
-
-        # Risk score (lightweight)
-        from backend.services.risk_scoring import calculate_project_risk
-        try:
-            risk = calculate_project_risk(db, p.id)
-        except Exception:
-            risk = {"score": 0, "grade": "A", "sast": {}, "sca": {}, "vuln_test": {}}
+        total_scans = scan_counts.get(p.id, 0)
+        last_scan_at, last_scan_status = last_scans.get(p.id, (None, None))
+        risk = risks_by_project.get(p.id, {"score": 0, "grade": "A", "sast": {}, "sca": {}, "vuln_test": {}})
 
         result.append({
             "id": p.id,
@@ -180,8 +219,8 @@ async def project_summaries(
             "open_findings": severity_counts,
             "risk_counts": by_project[p.id]["risk_counts"],
             "total_open": total_open,
-            "last_scan_at": last_scan.created_at.isoformat() if last_scan and last_scan.created_at else None,
-            "last_scan_status": last_scan.status if last_scan else None,
+            "last_scan_at": last_scan_at.isoformat() if last_scan_at else None,
+            "last_scan_status": last_scan_status,
             "risk_score": risk.get("score", 0),
             "risk_grade": risk.get("grade", "A"),
             "risk_sast": round(risk.get("sast", {}).get("sub_score", 0), 1),
