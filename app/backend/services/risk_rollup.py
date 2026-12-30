@@ -36,7 +36,12 @@ def explanation(state, review):
         gaps = [r.get("reason") or r.get("confidence_basis") or
                 "缺少可与这条发现唯一对应的复核结论、引用及逐项判断。"]
     def clean(parts):
-        return redact_text("；".join(dict.fromkeys(str(p).strip() for p in parts if p)))[:2400]
+        normalized = []
+        for p in parts:
+            text = str(p).strip().rstrip("；;").strip()
+            if text:
+                normalized.append(text)
+        return redact_text("\n".join(dict.fromkeys(normalized)))[:2400]
     supported = clean(c.get("claim") for c in claims if c.get("outcome") == "支持")
     return {"原因": reason, "已有依据": supported or "未保存可单独确认的子项。",
             "缺少证据": clean(gaps) or "缺少完整复核依据。"}

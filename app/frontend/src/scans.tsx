@@ -193,28 +193,121 @@ function FindingEvidence({finding, scanId, reviews, project}: {finding:Finding;s
     </div>;
 }
 
+function verdictTone(verdict: string): string {
+    if (verdict === '已确认') return 'confirmed';
+    if (verdict === '待复核') return 'pending';
+    if (verdict === '已排除') return 'excluded';
+    return 'incomplete';
+}
+
 function RepeatHistory({scan}:{scan:Scan}) {
     const [page,setPage]=useState(1);
+    const [filter,setFilter]=useState<'all'|'confirmed'|'pending'|'excluded'|'absent'|'disputed'>('all');
+    const [search,setSearch]=useState('');
+    const [expanded,setExpanded]=useState<Record<number,boolean>>({});
     const history=scan.scan_history;
     if(!history?.records.length)return null;
     const {runs,records,graph_runs}=history;
-    const currentPage=Math.min(page,Math.ceil(records.length/20));
-    const absent=records.filter(r=>!r.current).length;
+    const confirmed=records.filter(r=>r.verdict==='已确认').length;
     const pending=records.filter(r=>r.verdict==='待复核').length;
+    const excluded=records.filter(r=>r.verdict==='已排除').length;
+    const absent=records.filter(r=>!r.current).length;
     const conflicts=records.filter(r=>r.disputed).length;
+    const term=search.trim().toLowerCase();
+    const filtered=records
+        .map((record, originalIndex) => ({ record, originalIndex }))
+        .filter(({record: r}) => {
+            if (filter === 'confirmed' && r.verdict !== '已确认') return false;
+            if (filter === 'pending' && r.verdict !== '待复核') return false;
+            if (filter === 'excluded' && r.verdict !== '已排除') return false;
+            if (filter === 'absent' && r.current) return false;
+            if (filter === 'disputed' && !r.disputed) return false;
+            if (term && !readable(r.title).toLowerCase().includes(term)) return false;
+            return true;
+        });
+    const totalPages=Math.max(1,Math.ceil(filtered.length/20));
+    const currentPage=Math.min(page,totalPages);
+    const visible=filtered.slice((currentPage-1)*20,currentPage*20);
+    const filterOptions: Array<['all'|'confirmed'|'pending'|'excluded'|'absent'|'disputed', string, number]> = [
+        ['all', '全部', records.length],
+        ['confirmed', '已确认', confirmed],
+        ['pending', '待复核', pending],
+        ['excluded', '已排除', excluded],
+        ['absent', '本次未出现', absent],
+        ...(conflicts > 0 ? [['disputed', '评级变化', conflicts] as ['disputed', string, number]] : []),
+    ];
+
     return <section className="panel repeat-history">
-        <div className="panel-title"><h2>同一源码的历次记录</h2><span className="tag">{runs.length} 次全量审计</span></div>
-        <p>合并后 {records.length} 条 · 待复核 {pending} 条 · 本次未出现 {absent} 条 · 评级变化 {conflicts} 条</p>
-        <p className="muted">截至本次任务，最多对比最近 20 次源码清单摘要相同的全量审计。未再次检出不能证明已修复。历次记录不计入本次新增。</p>
-        <div className="history-runs">{runs.map(id=><Link key={id} href={'/scans/'+id}>#{id}{id===scan.id?' 本次':''}{graph_runs.includes(id)?' · 使用图谱':''}</Link>)}</div>
-        <ul className="workspace-list">{records.slice((currentPage-1)*20,currentPage*20).map((r,i)=><li key={i}>
-            <div className="history-line"><b>{r.verdict}</b><span>出现 {r.count}/{runs.length} 次</span>
-            {!r.current&&<span>本次未出现</span>}{r.disputed&&<span className="tag">评级变化</span>}</div>
-            <p>{readable(r.title)}</p>
-            <ReviewNote value={r.review_note}/>
-            <div className="history-line muted">{r.observations.map((o,j)=><span key={j}>#{o.scan} · {displayValue('severity',o.severity)} · {o.verdict}</span>)}</div>
-        </li>)}</ul>
-        {records.length>20&&<Pagination page={currentPage} total={records.length} change={setPage} label="历次记录分页"/>}
+        <div className="panel-title">
+            <h2>同一源码的历次对比</h2>
+            <span className="tag">{runs.length} 次全量审计</span>
+        </div>
+        <div className="history-overview">
+            <p className="muted history-caption">截至本次任务，最多对比最近 20 次源码清单摘要相同的全量审计。未再次检出不能证明已修复；历次记录不计入本次新增。</p>
+            <div className="history-runs" aria-label="参与对比的扫描任务">
+                {runs.map(id=><Link key={id} className={`history-run-chip${id===scan.id?' current':''}`} href={'/scans/'+id}>
+                    <strong>#{id}</strong>{id===scan.id&&<span>本次</span>}{graph_runs.includes(id)&&<span>使用图谱</span>}
+                </Link>)}
+            </div>
+            <div className="history-toolbar">
+                <div className="history-filter-pills" role="group" aria-label="按历次结论筛选">
+                    {filterOptions.map(([key, label, count]) => <button
+                        key={key}
+                        type="button"
+                        className="history-filter-btn"
+                        aria-pressed={filter === key}
+                        onClick={() => { setFilter(key); setPage(1); }}
+                    >
+                        {label} <strong>{count}</strong>
+                    </button>)}
+                </div>
+                <input
+                    className="history-search"
+                    aria-label="搜索历次发现标题"
+                    placeholder="按标题关键词筛选…"
+                    value={search}
+                    onChange={e => { setSearch(e.target.value); setPage(1); }}
+                />
+            </div>
+        </div>
+        {visible.length > 0 ? <ul className="history-cards">{visible.map(({record: r, originalIndex}) => {
+            const note = r.review_note && typeof r.review_note === 'object' ? (r.review_note as Record<string,string>) : null;
+            const isOpen = !!expanded[originalIndex];
+            const tone = verdictTone(r.verdict);
+            return <li key={originalIndex} className={`history-card tone-${tone}`}>
+                <div className="history-card-top">
+                    <div className="history-badges">
+                        <span className={`history-verdict verdict-${tone}`}>{r.verdict}</span>
+                        <span className="history-meta-pill">出现 {r.count}/{runs.length} 次</span>
+                        {!r.current && <span className="history-meta-pill dashed">本次未出现</span>}
+                        {r.disputed && <span className="history-meta-pill disputed">评级变化</span>}
+                    </div>
+                    <div className="history-obs-list" aria-label="各轮检出记录">
+                        {r.observations.map((o, j) => {
+                            const sevKey = (o.severity || 'INFO').toUpperCase().replace(/^INFORMATIONAL$/, 'INFO');
+                            return <span key={j} className="history-obs-chip">
+                                <i className={`sev-dot sev-${sevKey.toLowerCase()}`} aria-hidden="true"/>
+                                #{o.scan} · {displayValue('severity', o.severity)} · {o.verdict}
+                            </span>;
+                        })}
+                    </div>
+                </div>
+                <h3 className="history-card-title">{readable(r.title)}</h3>
+                {note && <div className="history-note-bar">
+                    {note['原因'] && <span className="history-note-summary">{note['原因']}</span>}
+                    <button
+                        type="button"
+                        className="text-button history-note-toggle"
+                        aria-expanded={isOpen}
+                        onClick={() => setExpanded(prev => ({ ...prev, [originalIndex]: !prev[originalIndex] }))}
+                    >
+                        {isOpen ? '收起复核依据 ▴' : '展开复核依据 ▾'}
+                    </button>
+                </div>}
+                {note && isOpen && <ReviewNote value={note}/>}
+            </li>;
+        })}</ul> : <div className="state compact"><p className="muted">当前筛选条件下没有匹配的历次记录。</p></div>}
+        {filtered.length>20&&<Pagination page={currentPage} total={filtered.length} change={setPage} label="历次记录分页"/>}
     </section>;
 }
 
@@ -433,14 +526,19 @@ export function ScanDetail({ id }: {id: string}) {
                 有 {Number(scan.summary?.severity_conflicts)} 项发现的原始评级存在分歧，暂按较高级别展示，请复核。
             </p>}
             {scan.summary && <ScanSkillSummary summary={scan.summary}/>}
-            {modern&&<Tabs value={tab} change={setTab} options={[[ 'findings','发现' ],[ 'scope','范围与覆盖' ],[ 'diagnostics','证据与诊断' ]]}/>}
+            {modern&&<Tabs value={(tab==='history'&&!(scan.scan_history?.records?.length))?'findings':tab} change={setTab} options={[
+                ['findings','发现'],
+                ...((scan.scan_history?.records?.length??0)>0 ? [['history',`历次对比 (${scan.scan_history!.records.length})`] as [string,string]] : []),
+                ['scope','范围与覆盖'],
+                ['diagnostics','证据与诊断'],
+            ]}/>}
             {(!modern||tab==='scope')&&scan.summary&&<SourceContext summary={scan.summary}/>}
             {(!modern||tab==='scope')&&<section className="panel">
                 <div className="panel-title"><h2>执行摘要</h2>{scan.branch&&<span className="tag">{scan.branch}</span>}</div><Detail field="summary" value={scan.summary ? executionFields(scan.summary,scan.completion_kind) : null}/>
             </section>}
             {modern&&tab==='scope'&&hasSourceLedger(scan)&&<SourceAudit id={id} active={active} revision={revision}/>}
-            {(!modern||tab==='findings')&&<RepeatHistory key={scan.id} scan={scan}/>}
             {(!modern||tab==='findings')&&<ScanFindings scan={scan} modern={modern}/>}
+            {((modern&&tab==='history')||!modern)&&<RepeatHistory key={scan.id} scan={scan}/>}
             {(!modern||tab==='diagnostics')&&<ScanExtras ledger={hasSourceLedger(scan)} summary={scan.summary} key={version} modern={modern} retryAllowed={retryAllowed} id={id} editor={!!editor} active={active} revision={revision}/>}
         </>}</State>
     </>;

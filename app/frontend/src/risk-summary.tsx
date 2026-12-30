@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import './risk-summary.css';
 
 export function RiskSummary({value}:{value:unknown}){
@@ -11,8 +12,47 @@ export function RiskSummary({value}:{value:unknown}){
     </section>;
 }
 
+function splitReviewPoints(raw: string): string[] {
+    const normalized = raw.replace(/\r\n/g, '\n').trim();
+    if (!normalized) return [];
+    const lines = normalized.includes('\n')
+        ? normalized.split('\n')
+        : normalized.split(/。；\s*|；\s*(?=(?:分项核验|refs?\s+\d|DELETE|POST|PUT|GET|PATCH|SecurityConfig|@|[A-Z][A-Za-z0-9_]+))/);
+    const points: string[] = [];
+    const seen = new Set<string>();
+    for (const part of lines) {
+        const cleaned = part.replace(/^[\s•·\-;；]+/, '').replace(/[;；]+$/, '').trim();
+        if (!cleaned || seen.has(cleaned)) continue;
+        seen.add(cleaned);
+        points.push(cleaned);
+    }
+    return points.length ? points : [normalized];
+}
+
+function renderReviewSegment(text: string): ReactNode {
+    const parts = text.split(/(\(source_anchors\[[^\]]+\]\))/g);
+    if (parts.length === 1) return text;
+    return parts.map((part, idx) =>
+        /^\(source_anchors\[[^\]]+\]\)$/.test(part)
+            ? <code key={idx} className="risk-ref-chip">{part.slice(1, -1)}</code>
+            : <span key={idx}>{part}</span>,
+    );
+}
+
 export function ReviewNote({value}:{value:unknown}){
     if(!value||typeof value!=='object')return null;
     const note=value as Record<string,string>;
-    return <dl className="risk-evidence">{['原因','已有依据','缺少证据'].map(key=>note[key]&&<div key={key}><dt>{key}</dt><dd>{note[key]}</dd></div>)}</dl>;
+    const entries = (['原因','已有依据','缺少证据'] as const).filter(key => !!note[key]?.trim());
+    if (!entries.length) return null;
+    return <dl className="risk-evidence">{entries.map(key => {
+        const points = splitReviewPoints(note[key]);
+        return <div key={key}>
+            <dt>{key}</dt>
+            <dd>
+                {points.length > 1 ? <ul className="risk-evidence-list">
+                    {points.map((point, idx) => <li key={idx}>{renderReviewSegment(point)}</li>)}
+                </ul> : renderReviewSegment(points[0])}
+            </dd>
+        </div>;
+    })}</dl>;
 }

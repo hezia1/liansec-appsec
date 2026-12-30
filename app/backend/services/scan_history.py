@@ -80,6 +80,13 @@ def scan_history(db, task):
                 group["review_note"] = group.pop("_note",None)
         group.pop("_note",None)
         records.append(group)
-    records.sort(key=lambda r: (not r["disputed"], r["current"], -r["count"], r["title"]))
+    verdict_rank = {"已确认": 0, "待复核": 1, "未完成检查": 2, "已排除": 3}
+    records.sort(key=lambda r: (
+        not r["disputed"],
+        verdict_rank.get(r["verdict"], 2),
+        not r["current"],
+        -r["count"],
+        r["title"],
+    ))
     return {"runs": sorted(runs), "records": records,
             "graph_runs": sorted(i for i, data in runs.items() if data.get("graph_context_used"))}
