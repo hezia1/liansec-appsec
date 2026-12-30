@@ -87,6 +87,100 @@ def positive(value):
     return value if type(value) is int and value>0 else 0
 
 
+def _sast_coverage_label(task, kind):
+    from backend.services.result_integrity import json_object
+
+    summary = json_object(getattr(task, 'summary', None))
+    source_langs = json_object(summary.get('source_languages'))
+    inv = json_object(source_langs.get('workspace_inventory'))
+    entries = json_object(source_langs.get('entries'))
+    audit = json_object(summary.get('audit'))
+    ac = json_object(summary.get('audit_completion'))
+
+    files_listed = inv.get('listed') if type(inv.get('listed')) is int and inv.get('listed') > 0 else 0
+    files_read = inv.get('read') if type(inv.get('read')) is int and inv.get('read') >= 0 else None
+    inv_incomplete = bool(
+        inv.get('failed')
+        or inv.get('directory_errors')
+        or (files_listed and files_read is not None and files_read < files_listed)
+    )
+    entries_limited = bool(
+        entries.get('limited')
+        or entries.get('scope_unavailable')
+        or entries.get('count_complete') is False
+        or entries.get('skipped')
+        or entries.get('omitted')
+    )
+    partial_reason = summary.get('partial_reason')
+    partial_flag = (
+        (task.status == 'completed_partial' and kind != 'review_pending')
+        or (bool(partial_reason) and partial_reason != 'independent_review_incomplete')
+    )
+    coverage_degraded = bool(summary.get('fallback_used'))
+    ai_failed = getattr(task, 'ai_scan_succeeded', None) is False and kind != 'review_pending'
+    unfinished = task.status != 'completed' and kind != 'review_pending'
+    if inv_incomplete and files_listed and files_read is not None:
+        file_suffix = f' · {files_read}/{files_listed} 文件'
+    elif files_read and files_read > 0:
+        file_suffix = f' · {files_read} 文件'
+    else:
+        file_suffix = ''
+
+    units_total = positive(audit.get('units_total'))
+    if units_total:
+        units_reviewed = audit.get('units_reviewed') if type(audit.get('units_reviewed')) is int and audit.get('units_reviewed') >= 0 else 0
+        units_pending = (
+            positive(audit.get('units_pending'))
+            + positive(audit.get('candidates_pending'))
+            + positive(audit.get('followups_pending'))
+        )
+        limited = (
+            partial_flag
+            or coverage_degraded
+            or ai_failed
+            or unfinished
+            or units_pending > 0
+            or units_reviewed < units_total
+            or audit.get('complete') is False
+            or inv_incomplete
+            or entries_limited
+        )
+        detail = f'{units_reviewed}/{units_total} 单元{file_suffix}'
+        return f'受限（{detail}）' if limited else f'已覆盖（{detail}）'
+
+    batches_total = positive(ac.get('batches_total'))
+    if batches_total:
+        batches_completed = ac.get('batches_completed') if type(ac.get('batches_completed')) is int and ac.get('batches_completed') >= 0 else 0
+        ac_pending = ac.get('pending')
+        ac_pending_items = [
+            item for item in (ac_pending if isinstance(ac_pending, list) else [])
+            if not (kind == 'review_pending' and isinstance(item, str) and '独立复核' in item)
+        ]
+        has_pending = bool(ac_pending_items) or positive(ac.get('candidates_pending')) > 0
+        limited = (
+            partial_flag
+            or coverage_degraded
+            or ai_failed
+            or unfinished
+            or has_pending
+            or batches_completed < batches_total
+            or inv_incomplete
+            or entries_limited
+        )
+        detail = f'{batches_completed}/{batches_total} 批{file_suffix}'
+        return f'受限（{detail}）' if limited else f'已覆盖（{detail}）'
+
+    if files_listed and files_read is not None:
+        if partial_flag or coverage_degraded or ai_failed or inv_incomplete or entries_limited:
+            return f'受限（{files_read}/{files_listed} 文件）'
+        if not unfinished:
+            return f'已清点（{files_read} 文件）'
+
+    if partial_flag or coverage_degraded:
+        return '受限'
+    return '未知'
+
+
 def dimensions(task, kind, counts):
     """Execution, coverage, evidence and review are independent observations."""
     execution = {'completed':'执行结束','completed_partial':'部分完成','timeout':'已超时',
@@ -105,8 +199,7 @@ def dimensions(task, kind, counts):
         elif task.status == 'completed' and task.grype_scan_succeeded is True:
             coverage, evidence = '已执行匹配','以组件清单为准'
     else:
-        if task.status == 'completed_partial' and kind != 'review_pending':
-            coverage = '受限'
+        coverage = _sast_coverage_label(task, kind)
         if counts:
             missing = sum(counts.get(k,0) for k in ('缺少复核记录','复核关联有歧义','缺少有效引用','部分引用未匹配'))
             evidence = '关联有歧义' if counts.get('复核关联有歧义') else ('存在缺口' if missing else '已关联复核记录')

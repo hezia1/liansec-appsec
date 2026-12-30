@@ -295,6 +295,88 @@ class SecurityAndPerfHardeningTests(unittest.TestCase):
         for bucket in _SWEEP_SOURCES_BY_TASK_ACTION.values():
             self.assertNotIn("pentest", bucket)
 
+    def test_sast_dimensions_reports_real_coverage(self):
+        import json
+        from types import SimpleNamespace
+        from backend.services.result_quality import dimensions
+
+        full_task = SimpleNamespace(
+            status="completed",
+            scan_type="sast",
+            ai_scan_succeeded=True,
+            summary=json.dumps({
+                "source_languages": {
+                    "workspace_inventory": {"listed": 339, "read": 339, "failed": 0, "directory_errors": 0},
+                    "entries": {"limited": False, "count_complete": True, "skipped": 0, "omitted": 0},
+                },
+                "audit_completion": {"batches_completed": 11, "batches_total": 11, "pending": []},
+                "coverage_warnings": ["Low flow coverage: 0/50 execution flows"],
+            }),
+        )
+        self.assertEqual(dimensions(full_task, None, {"支持": 10})["覆盖情况"], "已覆盖（11/11 批 · 339 文件）")
+
+        partial_task = SimpleNamespace(
+            status="completed_partial",
+            scan_type="sast",
+            ai_scan_succeeded=True,
+            summary=json.dumps({
+                "source_languages": {
+                    "workspace_inventory": {"listed": 339, "read": 320, "failed": 19, "directory_errors": 0},
+                },
+                "audit_completion": {"batches_completed": 7, "batches_total": 11, "pending": ["batch-8"]},
+            }),
+        )
+        self.assertEqual(dimensions(partial_task, None, {})["覆盖情况"], "受限（7/11 批 · 320/339 文件）")
+
+        ledger_task = SimpleNamespace(
+            status="completed_partial",
+            scan_type="sast",
+            ai_scan_succeeded=True,
+            summary=json.dumps({
+                "source_languages": {
+                    "workspace_inventory": {"listed": 120, "read": 120, "failed": 0, "directory_errors": 0},
+                },
+                "audit": {"units_total": 8, "units_reviewed": 8, "units_pending": 0, "complete": True},
+                "partial_reason": "independent_review_incomplete",
+            }),
+        )
+        self.assertEqual(dimensions(ledger_task, "review_pending", {})["覆盖情况"], "已覆盖（8/8 单元 · 120 文件）")
+
+        review_pending_task = SimpleNamespace(
+            status="completed_partial",
+            scan_type="sast",
+            ai_scan_succeeded=False,
+            summary=json.dumps({
+                "source_languages": {
+                    "workspace_inventory": {"listed": 339, "read": 339, "failed": 0, "directory_errors": 0},
+                },
+                "audit_completion": {
+                    "batches_completed": 9,
+                    "batches_total": 9,
+                    "pending": ["2 条发现尚未取得独立复核结果。"],
+                    "reported": True,
+                },
+                "partial_reason": "independent_review_incomplete",
+            }),
+        )
+        self.assertEqual(dimensions(review_pending_task, "review_pending", {})["覆盖情况"], "已覆盖（9/9 批 · 339 文件）")
+
+        ai_failed_task = SimpleNamespace(
+            status="completed",
+            scan_type="sast",
+            ai_scan_succeeded=False,
+            summary=json.dumps({
+                "source_languages": {
+                    "workspace_inventory": {"listed": 50, "read": 50, "failed": 0, "directory_errors": 0},
+                },
+                "audit_completion": {"batches_completed": 2, "batches_total": 2, "pending": []},
+            }),
+        )
+        self.assertEqual(dimensions(ai_failed_task, None, {})["覆盖情况"], "受限（2/2 批 · 50 文件）")
+
+        unknown_task = SimpleNamespace(status="completed", scan_type="sast", ai_scan_succeeded=True, summary="{}")
+        self.assertEqual(dimensions(unknown_task, None, {})["覆盖情况"], "未知")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
