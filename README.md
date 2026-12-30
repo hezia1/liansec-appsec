@@ -84,6 +84,35 @@ docker compose up -d
 >    - **界面一键下载**：进入 **系统设置 → 引擎与漏洞库更新**，在「漏洞库与扫描规则」卡片点击 **立即更新**；
 >    - **命令行下载**：运行 `docker compose --profile init-dbs run --rm init-dbs` 预热 Grype / Trivy 漏洞库。
 
+### 更新到最新版本（已部署用户）
+
+如果你已经克隆并运行过一次砺安，后续仓库有新更新时，无需重新初始化 `.env`，直接拉取代码并重新构建启动即可：
+
+```bash
+# 1. 进入仓库目录并拉取最新代码
+cd liansec-appsec
+git pull origin main
+
+# 2. 重新构建有变更的镜像并平滑重启服务（完整保留数据库与数据卷）
+docker compose up -d --build
+
+# 3. 确认全部服务恢复健康状态
+docker compose ps
+```
+
+如果你只想快速更新主站前后端与渗透工作区（跳过耗时较长的扫描 Worker 镜像重编），也可以指定服务更新：
+
+```bash
+docker compose up -d --build frontend backend pentest
+```
+
+> [!TIP]
+> **无损升级注意事项**：
+> - **保留本地 `.env`**：`.env` 已在 `.gitignore` 中，不会被 `git pull` 覆盖；**不要**重新执行 `init-env.py --force` 重置数据库口令或 JWT 密钥。如新版本在 `.env.example` 中新增了可选配置项，按需手动追加到 `.env` 即可。
+> - **历史数据自动保留并迁移**：直接运行 `docker compose up -d --build` 会完整保留 `pg-data`、`app-data`、`tool-updates`、`pentest-data` 等数据卷；后端启动时会自动执行数据库迁移，渗透容器启动时会自动完成工具对账与兼容升级。**切勿使用 `docker compose down -v`**（`-v` 会清空全部持久化数据卷）。
+> - **自定义项目名环境**：若当初通过 `docker compose -p <项目名>` 启动（例如 `liansec-stage`），升级时请保持相同的 `-p <项目名>` 参数。
+> - **前端界面刷新**：若更新包含前端页面改动，升级后在浏览器按 `Ctrl+F5`（macOS 为 `Cmd+Shift+R`）强刷一次即可。
+
 ### 常用运维命令
 
 ```bash

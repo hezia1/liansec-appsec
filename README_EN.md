@@ -73,6 +73,34 @@ Open the web console:
 docker compose --profile init-dbs run --rm init-dbs
 ```
 
+### Upgrading an Existing Deployment
+
+If you have already cloned and launched LianSec, pull the latest commits and rebuild/recreate updated containers—your local `.env` and all persistent data volumes are preserved automatically:
+
+```bash
+# 1. Pull the latest updates
+cd liansec-appsec
+git pull origin main
+
+# 2. Rebuild changed images and recreate containers (keeps all volumes & data)
+docker compose up -d --build
+
+# 3. Verify all services are healthy
+docker compose ps
+```
+
+To speed up routine upgrades when only the web portal, API, or pentest workspace changed (skipping the heavier `worker` rebuild):
+
+```bash
+docker compose up -d --build frontend backend pentest
+```
+
+> [!TIP]
+> **Safe Upgrade Notes**:
+> - **Keep your existing `.env`**: `.env` is gitignored and untouched by `git pull`. Do **not** regenerate secrets with `init-env.py --force`; if new optional variables appear in `.env.example`, append only what you need.
+> - **All data & migrations are preserved**: `pg-data`, `app-data`, `tool-updates`, and `pentest-data` remain intact across `docker compose up -d --build`. Backend database migrations and pentest tool reconciliation run automatically on startup. **Never run `docker compose down -v`**, which deletes all volumes.
+> - **Custom Compose project name**: If you deployed with `-p <project-name>`, pass the same `-p <project-name>` when upgrading. Hard-refresh the browser (`Ctrl+F5` / `Cmd+Shift+R`) after frontend updates.
+
 ### Optional Build Variants (`core` vs `kali` Pentest Toolkit)
 
 Set in `.env` before running `docker compose build`:
